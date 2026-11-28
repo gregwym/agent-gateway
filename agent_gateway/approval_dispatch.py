@@ -1,5 +1,6 @@
 """Dispatch saved calls once; let the requesting Agent watch their results."""
 from collections import OrderedDict
+from contextlib import AsyncExitStack
 import json
 import time
 from dataclasses import dataclass
@@ -43,9 +44,10 @@ class WaitForResult:
 
 
 class ApprovalDispatcher:
-    def __init__(self, runtime, store):
+    def __init__(self, runtime, store, *, admin=None):
         self.runtime = runtime
         self.store = store
+        self.admin = admin
         self.results = OrderedDict()
         self.result_bytes = 0
         self.wakeup = anyio.Event()
@@ -91,7 +93,15 @@ class ApprovalDispatcher:
     async def _execute(self, request_id):
         row = None
         try:
-            async with self.runtime.lease() as gw:
+            async with AsyncExitStack() as stack:
+                if self.admin:
+                    from .connectors.gateway_config import ConfigConnection, PROPOSE
+                    target = self.store.dispatch_status(request_id)
+                    if (target and target["upstream_tool"] == PROPOSE
+                            and isinstance(self.runtime.gateway.upstreams.get(target["connection"]), ConfigConnection)):
+                        # Admin writes take this lock before changing or leasing the runtime.
+                        await stack.enter_async_context(self.admin.editing())
+                gw = await stack.enter_async_context(self.runtime.lease())
                 row = self.store.claim_dispatch(request_id)
                 if row is None:
                     return

@@ -23,7 +23,7 @@ from .admin_config import (
 )
 from .auth import StaticTokenVerifier, hash_token, new_token
 from .catalog_sync import bundled_kind
-from .config import NAME, ToolCfg, WebOperationRule, is_mail_send, valid_mailbox_paths
+from .config import NAME, ToolCfg, WebOperationRule, is_mail_send, valid_mailbox_paths, validate_name
 from .discovery import BY_NAME as DISCOVERY_TOOLS
 from .lock import Lock, definition_of, digest_of
 from .passkey import Refused, _json, _static, _PAGE_HEADERS
@@ -203,6 +203,11 @@ class AdminController:
         from .admin_oauth import gmail_compatible_client, saved_gmail_client
         gw = self.runtime.gateway
         keys = self.auth.approver.passkeys()
+        oauth_names = self.store.state.get("oauth_client_names", {})
+        oauth_clients = self.oauth.list_clients()
+        for client in oauth_clients:
+            if client["id"] in oauth_names:
+                client["name"] = oauth_names[client["id"]]
         plugins = connector_plugins(self.store.base.admin.plugins_dir)
         connections = []
         for conn in gw.cfg.connections:
@@ -240,7 +245,7 @@ class AdminController:
                                                for conn in gw.cfg.connections for t in conn.tools)} for c in gw.cfg.clients],
                 "connections": connections, "passkeys": keys,
                 "language": self.store.state.get("languages", {}).get(self.auth.owner, "auto"),
-                "oauth_clients": self.oauth.list_clients(),
+                "oauth_clients": oauth_clients,
                 "mail_webhooks": mail_webhooks.view(self.store.state, gw.cfg),
                 "config_proposals": [self.provisioning.view(row, admin=True) for row in self.provisioning.rows()],
                 "gmail_oauth": {"default": self.store.state.get("gmail_oauth_client"),
@@ -403,6 +408,8 @@ class AdminController:
             if proposal is not None:
                 row = self.provisioning.require(proposal)
                 if row["config"].get("prepared"):
+                    if operation == "oauth-clients/save":
+                        raise Refused("oauth_client_submission_required", 409)
                     staged_version = body.get("staged_version")
                     body = self.provisioning.prepared_body(row, operation, body)
                 else:
@@ -652,13 +659,25 @@ class AdminController:
             if len(clients) >= 50:
                 raise Refused("oauth_client_limit", 409)
             clients[identifier] = details
-            if staged_version:
-                self.provisioning.mark_applied(row, state)
             result = await self._commit(state, operation)
             self.oauth.remember({"client": details})
-            if staged_version:
-                self.provisioning.finish_intake(proposal)
             return {**result, "id": identifier}
+        if operation == "oauth-clients/rename":
+            identifier = body.get("id")
+            if not isinstance(identifier, str) or identifier not in self.oauth.clients():
+                raise Refused("not_found", 404)
+            if set(body) != {"revision", "id", "name"}:
+                raise Refused("invalid_argument", 400)
+            try:
+                name = validate_name(body["name"])
+            except ValueError:
+                raise Refused("invalid_oauth_client_name", 400) from None
+            state = copy.deepcopy(self.store.state)
+            state.setdefault("oauth_client_names", {})[identifier] = name
+            self.store.save(state)
+            self.runtime.gateway.audit.write("admin_updated", principal=self.auth.owner, detail=operation,
+                                             revision=state["revision"])
+            return {"revision": state["revision"]}
         if operation == "settings/gmail-oauth":
             from .admin_oauth import saved_gmail_client, store_gmail_client
             state = self.store.candidate()
@@ -885,6 +904,9 @@ class AdminController:
                 if draft["staged_version"]:
                     self.provisioning.staged(row, draft["staged_version"])
                 draft = copy.deepcopy(draft)
+                for section in ("oauth_clients", "oauth_client_names", "provisioning_receipts"):
+                    if section in self.store.state:
+                        draft["state"][section] = copy.deepcopy(self.store.state[section])
                 if draft.get("remote"):
                     from .admin_remote import apply_selection
                     apply_selection(draft, body)

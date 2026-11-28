@@ -26,12 +26,13 @@ window.addEventListener('popstate', () => { dialogs.replaceChildren(); if (state
 function navigate(key, replace = false) {
   const url = tabUrls[key];
   const same = url === location.pathname + location.search + location.hash;
-  if (same && key !== 'connections') return;
+  const reload = key === 'connections' || key === 'settings';
+  if (same && !reload) return;
   if (!same) {
     if (replace) history.replaceState(null, '', url);
     else history.pushState(null, '', url);
   }
-  if (key === 'connections') {
+  if (reload) {
     refresh().catch(error => { if (state) { render(); showError(app, error); } });
   } else render();
 }
@@ -59,6 +60,7 @@ const messages = {
   invalid_configuration_connector: ['The gateway manages its built-in configuration connector.', '网关自动管理内置的网关配置连接器。'],
   oauth_client_exists: ['This name is already used by an OAuth client. Choose a different name.', '该名称已被 OAuth 客户端使用，请选择另一个名称。'],
   oauth_client_limit: ['The gateway has reached its limit for saved OAuth clients.', '网关已达 OAuth 客户端数量上限。'],
+  invalid_oauth_client_name: ['Enter a display name of 1 to 80 characters.', '请输入 1 到 80 个字符的显示名称。'],
   oauth_client_unavailable: ['The selected OAuth client is unavailable. Refresh and choose a saved client.', '所选 OAuth 客户端不可用，请刷新后选择已登记的客户端。'],
   invalid_proposal: ['Check the provisioning request. Its settings are invalid.', '请核对接入申请，设置不合法。'],
   oauth_metadata_missing: ["The server did not publish usable OAuth metadata. Check its MCP and authorization-server configuration.", "服务器没有提供有效的 OAuth 元数据，请检查 MCP 及授权服务器配置。"],
@@ -528,9 +530,17 @@ function render() {
   if (tab === 'connections' && params.has('review_operation_rules') && params.has('proposal')) {
     history.replaceState(null, '', tabUrls.connections);
     websiteOperationRules(params.get('review_operation_rules'), params.get('proposal')).catch(error => showError(app, error));
-  } else if (tab === 'connections' && params.has('proposal')) {
-    const row = state.config_proposals.find(proposal => proposal.config.prepared && proposal.id === params.get('proposal'));
-    if (row?.status === 'pending' && (!row.credentials_required || row.staged_version)) {
+  } else if (params.has('proposal')) {
+    const row = state.config_proposals.find(proposal => proposal.id === params.get('proposal'));
+    if (row?.config.kind === 'oauth_client') {
+      if (tab === 'connections') {
+        history.replaceState(null, '', tabUrls.settings + location.search);
+        render();
+      } else if (tab === 'settings') {
+        document.getElementById('oauth-proposal-' + row.id)?.scrollIntoView({block: 'nearest'});
+      }
+    } else if (tab === 'connections' && row?.config.prepared && row.status === 'pending'
+               && (!row.credentials_required || row.staged_version)) {
       history.replaceState(null, '', tabUrls.connections);
       preparedProposalDialog(row);
     }
@@ -809,7 +819,7 @@ function connections() {
   const head = el(app, 'div', undefined, 'row between page-heading');
   infoHeading(head, 'h1', title, tr('Credentials are encrypted. Testing contacts the connected service without writing data.', '凭据加密保存。验证会连接对应服务，不会写入数据。'));
   button(head, tr('Add connector', '添加连接器'), () => connectorForm(), 'primary');
-  const pending = state.config_proposals.filter(row => row.status === 'pending');
+  const pending = state.config_proposals.filter(row => row.status === 'pending' && row.config.kind === 'http_mcp');
   if (pending.length) {
     const card = el(app, 'section', undefined, 'card');
     el(card, 'h2', tr('Provisioning requests', '待审接入申请'));
@@ -825,7 +835,6 @@ function connections() {
       } else {
         button(actions, tr('Review', '审阅'), () => {
           if (row.config.prepared) preparedProposalDialog(row);
-          else if (row.config.kind === 'oauth_client') remoteOAuthClientDialog(row);
           else connectorForm(undefined, false, row);
         });
       }
@@ -1099,7 +1108,7 @@ function gmailSettings(parent, existing) {
   settings.gmail_access.addEventListener('change', scopeNote); scopeNote();
 
   const {clients, default: defaultClient} = state.gmail_oauth;
-  const choices = clients.map(id => [id, id]);
+  const choices = clients.map(id => [id, oauthClientLabel(state.oauth_clients.find(client => client.id === id) || {id})]);
   if (existing?.settings.client_id) choices.unshift(['', tr('Keep the current client', '保留当前客户端')]);
   if (choices.length) settings.oauth_client = select(parent, tr('System OAuth client', '系统 OAuth 客户端'), 'oauth_client',
     choices, existing?.settings.client_id ? '' : defaultClient || clients[0]);
@@ -1120,9 +1129,37 @@ function systemSettings() {
   button(preferences, tr('Save language', '保存语言'), () => mutate('settings/language', {language: language.value}));
   const card = el(app, 'section', undefined, 'card');
   el(card, 'h2', tr('System OAuth clients', '系统 OAuth 客户端'));
-  for (const client of state.oauth_clients) el(card, 'p', client.id + ' · ' + client.issuer);
-  button(card, tr('Add OAuth client', '添加 OAuth 客户端'), remoteOAuthClientDialog);
-  button(card, tr('Import Google OAuth client', '导入 Google OAuth 客户端'), gmailClientDialog);
+  for (const client of state.oauth_clients) {
+    const item = el(card, 'div', undefined, 'row between oauth-client-row');
+    const summary = el(item, 'div');
+    el(summary, 'p', oauthClientLabel(client) + ' · ' + client.issuer, 'url');
+    el(summary, 'span', tr('Installed', '已安装'), 'badge');
+    button(item, tr('Rename', '改名'), () => renameOAuthClient(client));
+  }
+  for (const row of state.config_proposals) {
+    if (row.config.kind !== 'oauth_client' || row.status !== 'pending') continue;
+    const item = el(card, 'div', undefined, 'row between oauth-client-row');
+    item.id = 'oauth-proposal-' + row.id;
+    const summary = el(item, 'div');
+    el(summary, 'strong', row.config.id + ' · ' + row.client);
+    el(summary, 'p', row.config.issuer, 'url');
+    const actions = el(item, 'div', undefined, 'row');
+    if (row.config.prepared && row.approval_url) {
+      el(summary, 'span', tr('Waiting for approval', '待审批'), 'badge warn');
+      const review = el(actions, 'a', tr('Review submission', '审阅提交'), 'button');
+      review.href = row.approval_url;
+    } else if (row.config.prepared) {
+      el(summary, 'span', row.staged_version ? tr('Ready to submit', '待提交') :
+        tr('Waiting for credentials', '等待凭据投递'), 'badge warn');
+    } else {
+      el(summary, 'span', tr('Waiting for credentials', '待填写凭据'), 'badge warn');
+      button(actions, tr('Review', '审阅'), () => remoteOAuthClientDialog(row));
+    }
+    button(actions, tr('Reject', '拒绝'), () => mutate('proposals/reject', {id: row.id}));
+  }
+  const clientActions = el(card, 'div', undefined, 'actions');
+  button(clientActions, tr('Add OAuth client', '添加 OAuth 客户端'), remoteOAuthClientDialog);
+  button(clientActions, tr('Import Google OAuth client', '导入 Google OAuth 客户端'), gmailClientDialog);
   const webhooks = state.mail_webhooks;
   if (!webhooks.mailboxes.length && !webhooks.targets.length) return;
   const notifications = el(app, 'section', undefined, 'card');
@@ -1135,6 +1172,20 @@ function systemSettings() {
   if (webhooks.mailboxes.length) {
     button(notifications, tr('Add OpenBot webhook', '添加 OpenBot webhook'), () => mailWebhookDialog());
   }
+}
+
+function oauthClientLabel(client) {
+  return client.name && client.name !== client.id ? client.name + ' (' + client.id + ')' : client.id;
+}
+
+function renameOAuthClient(client) {
+  const box = modal(tr('Rename OAuth client', '修改 OAuth 客户端名称'));
+  const name = field(box, tr('Display name', '显示名称'), 'oauth_client_name', client.name || client.id);
+  name.maxLength = 80;
+  button(box, tr('Save name', '保存名称'), async () => {
+    await mutate('oauth-clients/rename', {id: client.id, name: name.value});
+    box.close();
+  }, 'primary');
 }
 
 function mailWebhookDialog(target) {
@@ -1183,31 +1234,25 @@ function proposedGrants(parent, grants) {
 
 function preparedProposalDialog(row) {
   const cfg = row.config;
-  const client = cfg.kind === 'oauth_client';
-  const oauth = !client && cfg.auth === 'oauth';
-  const box = modal(client ? tr('Review OAuth client', '审阅 OAuth 客户端') : tr('Review connector request', '审阅连接器申请'));
+  const oauth = cfg.auth === 'oauth';
+  const box = modal(tr('Review connector request', '审阅连接器申请'));
   el(box, 'h3', cfg.id);
-  el(box, 'p', cfg.issuer || cfg.url, 'url');
-  if (client) {
-    el(box, 'p', tr('OAuth client ID: ', 'OAuth 客户端 ID：') + row.staged_client_id);
-    el(box, 'p', tr('Client authentication: ', '客户端认证：') + row.staged_auth_method);
-    el(box, 'code', location.origin + '/admin/oauth/mcp/callback', 'url');
-  } else {
-    el(box, 'p', identityLabel(cfg.owner) + ' · ' + cfg.service + ' · ' + cfg.auth);
-    if (cfg.header) el(box, 'p', tr('Credential header: ', '凭据 Header：') + cfg.header);
-    if (cfg.oauth_client) el(box, 'p', tr('System OAuth client: ', '系统 OAuth 客户端：') + cfg.oauth_client);
-    if (oauth) el(box, 'p', tr('Requested scopes: ', '申请的授权范围：') + (cfg.scope || tr('from the upstream service', '由上游提供')));
-    proposedGrants(box, cfg.grants);
+  el(box, 'p', cfg.url, 'url');
+  el(box, 'p', identityLabel(cfg.owner) + ' · ' + cfg.service + ' · ' + cfg.auth);
+  if (cfg.header) el(box, 'p', tr('Credential header: ', '凭据 Header：') + cfg.header);
+  if (cfg.oauth_client) {
+    const client = state.oauth_clients.find(client => client.id === cfg.oauth_client);
+    el(box, 'p', tr('System OAuth client: ', '系统 OAuth 客户端：') + (client ? oauthClientLabel(client) : cfg.oauth_client));
   }
+  if (oauth) el(box, 'p', tr('Requested scopes: ', '申请的授权范围：') + (cfg.scope || tr('from the upstream service', '由上游提供')));
+  proposedGrants(box, cfg.grants);
   if (row.staged_version) el(box, 'p', tr('Staged credential version: ', '暂存凭据版本：') + row.staged_version);
-  const operation = client ? 'oauth-clients/save' : oauth ? 'oauth/mcp/start' : 'connections/preview';
-  const label = client ? tr('Approve and save', '批准并保存') : oauth ? tr('Start OAuth authorization', '开始 OAuth 授权') : tr('Approve and load tools', '批准并读取工具');
+  const operation = oauth ? 'oauth/mcp/start' : 'connections/preview';
+  const label = oauth ? tr('Start OAuth authorization', '开始 OAuth 授权') : tr('Approve and load tools', '批准并读取工具');
   button(box, label, async () => {
     const payload = {proposal: row.id, ...(row.staged_version && {staged_version: row.staged_version})};
-    const result = client ? await mutate(operation, payload)
-      : await api(operation, {revision: state.revision, ...payload});
-    if (client) box.close();
-    else if (oauth) location.assign(result.url);
+    const result = await api(operation, {revision: state.revision, ...payload});
+    if (oauth) location.assign(result.url);
     else showReview(result, box);
   }, 'primary');
 }
@@ -1404,7 +1449,7 @@ function connectorForm(existing, reauthorize = false, proposal) {
       credentials.token = field(tokenBox, tr('Token / API key', 'Token / API 密钥'), 'token', '', 'password', existing ? tr('Blank keeps the saved value only when the endpoint is unchanged.', '接口地址未变时，留空保留原值。') : '');
       settings.header = field(headerBox, tr('Credential header', '凭据 Header'), 'header', existing?.settings.header || 'X-API-Key');
       settings.oauth_client = select(oauthBox, tr('System OAuth client', '系统 OAuth 客户端'), 'oauth_client',
-        [['', tr('Automatic or connection-specific', '自动注册或为此连接单独配置')], ...state.oauth_clients.map(c => [c.id, c.id + ' · ' + c.issuer])],
+        [['', tr('Automatic or connection-specific', '自动注册或为此连接单独配置')], ...state.oauth_clients.map(c => [c.id, oauthClientLabel(c) + ' · ' + c.issuer])],
         seed.oauth_client || '');
       settings.scope = field(oauthBox, tr('Scopes (optional, space separated)', 'Scope（可选，用空格分隔）'),
         'scope', seed.scope || '', 'text',

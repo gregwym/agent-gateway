@@ -1,4 +1,4 @@
-"""Gateway configuration tools. Only the administrator can apply a proposal."""
+"""Gateway configuration tools and prepared client submissions."""
 import hmac
 import json
 import re
@@ -23,11 +23,17 @@ SETTING_KEYS = ("url", "auth", "service", "scope", "oauth_client", "header")
 INTAKE_TTL = 900
 
 
+def oauth_draft(args):
+    return args.get("kind") == "oauth_client" and args.get("prepared") is True and "proposal" not in args
+
+
 def definitions():
     fields = {
         "kind": {"enum": sorted(KINDS), "description": "Type of configuration to provision."},
         "id": ALIAS,
         "issuer": string("Authorization server issuer, for an OAuth client.", 500),
+        "proposal": string("Prepared OAuth proposal to submit after delivering credentials.", 32, "^[0-9a-f]{32}$"),
+        "staged_version": string("Exact delivered OAuth credential version to submit.", 32, "^[0-9a-f]{32}$"),
         "url": string("HTTPS Streamable HTTP MCP endpoint.", 1000),
         "service": ALIAS,
         "auth": {"enum": ["none", "oauth", "bearer", "header"]},
@@ -52,7 +58,7 @@ def definitions():
              input_schema={"type": "object", "additionalProperties": False},
              annotations=ToolAnnotations(read_only_hint=True)),
         Tool(name=PROPOSE,
-             description="Propose a gateway configuration for administrator review, either an OAuth client or a remote MCP connector. Set prepared to true for approval without manual entry. Do not include credentials in this tool.",
+             description="Propose gateway configuration for an OAuth client or remote MCP connector. For prepared OAuth, deliver credentials first, then submit the same client with its proposal and staged_version. Do not include credentials in this tool.",
              input_schema={"type": "object", "properties": fields, "required": ["kind", "id"], "additionalProperties": False},
              annotations=ToolAnnotations(read_only_hint=False)),
     ]
@@ -68,19 +74,21 @@ class Provisioning:
         self.intake = EncryptedFileStore(path.with_name(path.name + ".staged"), cfg.secrets.key_file)
 
     @staticmethod
-    def stored_rows(store):
-        if "proposals" not in store.names():
+    def stored_rows(store, key="proposals"):
+        if key not in store.names():
             return []
         now = time.time()
-        return [row for row in json.loads(store.get("proposals")) if row["expires_at"] > now]
+        return [row for row in json.loads(store.get(key)) if row["expires_at"] > now]
 
     def rows(self):
-        return self.stored_rows(self.file) + self.stored_rows(self.prepared)
+        return (self.stored_rows(self.file) + self.stored_rows(self.prepared)
+                + self.stored_rows(self.prepared, "oauth_drafts"))
 
     def save_row(self, row):
         store = self.prepared if row["config"].get("prepared") else self.file
-        rows = [saved for saved in self.stored_rows(store) if saved["id"] != row["id"]]
-        store.set("proposals", json.dumps([*rows, row]))
+        key = "oauth_drafts" if row.get("oauth_draft") else "proposals"
+        rows = [saved for saved in self.stored_rows(store, key) if saved["id"] != row["id"]]
+        store.set(key, json.dumps([*rows, row]))
 
     def status(self, row):
         if row.get("rejected"):
@@ -116,11 +124,14 @@ class Provisioning:
 
     def view(self, row, *, admin=False):
         status = self.status(row)
+        oauth = row["config"]["kind"] == "oauth_client"
+        page = "/admin/settings" if oauth else "/admin/connections"
         view = {key: row[key] for key in ("id", "client", "config", "expires_at")} | {
-            "status": status, "review_url": self.controller.store.base.approvals.origin + "/admin/connections"
+            "status": status, "review_url": self.controller.store.base.approvals.origin + page
         }
-        if row["config"].get("prepared"):
+        if oauth or row["config"].get("prepared"):
             view["review_url"] += "?proposal=" + row["id"]
+        if row["config"].get("prepared"):
             if status == "pending" and row.get("last_error"):
                 view["last_error"] = row["last_error"]
             required = self.needs_credentials(row["config"])
@@ -130,7 +141,13 @@ class Provisioning:
                 if record and "version" in record:
                     view["staged_version"] = record["version"]
                     view["staged_expires_at"] = record["expires_at"]
-                    if admin and row["config"]["kind"] == "oauth_client":
+                    submission = row.get("submission")
+                    if oauth and submission and submission["version"] == record["version"]:
+                        approver = self.controller.auth.approver
+                        decision = approver.dispatch_status(submission["id"])
+                        if decision and decision["status"] in ("pending", "approved"):
+                            view["approval_url"] = approver._url(submission["id"])
+                    if admin and oauth:
                         view["staged_client_id"] = record["value"]["client_id"]
                         view["staged_auth_method"] = record["value"]["auth_method"]
                 view["intake_url"] = self.controller.store.base.approvals.origin + "/admin/intake/" + row["id"]
@@ -152,6 +169,10 @@ class Provisioning:
         args = dict(arguments)
         prepared = args.pop("prepared", False)
         intake_sha256 = args.pop("intake_sha256", None)
+        submission = {key: args.pop(key) for key in ("proposal", "staged_version") if key in args}
+        if submission and (set(submission) != {"proposal", "staged_version"} or not prepared
+                           or args["kind"] != "oauth_client" or intake_sha256 is not None):
+            raise Refused("invalid_proposal", 400)
         if intake_sha256 is not None and not (
                 prepared and self.needs_credentials(args) and re.fullmatch(r"[0-9a-f]{64}", intake_sha256)):
             raise Refused("invalid_proposal", 400)
@@ -185,7 +206,39 @@ class Provisioning:
             args["prepared"] = True
         if intake_sha256 is not None:
             args["intake_sha256"] = intake_sha256
-        return args
+        return args | submission
+
+    def checked_oauth(self, client, args):
+        row = self.require(args["proposal"])
+        if row["client"] != client.id or not hmac.compare_digest(row["token"], client.token_sha256):
+            raise Refused("not_found", 404)
+        if row["config"] != {key: args[key] for key in ("kind", "id", "issuer", "prepared")}:
+            raise Refused("proposal_changed", 409)
+        return row, self.staged(row, args["staged_version"])
+
+    def link_submission(self, args, request_id):
+        row = self.require(args["proposal"])
+        request = {"id": request_id, "version": args["staged_version"]}
+        if row.get("submission") != request:
+            row["submission"] = request
+            self.save_row(row)
+
+    def install_oauth(self, client, args):
+        row, credentials = self.checked_oauth(client, args)
+        identifier = row["config"]["id"]
+        details = credentials | {"issuer": row["config"]["issuer"]}
+        controller = self.controller
+        state = controller.store.candidate()
+        clients = state.setdefault("oauth_clients", {})
+        if len(clients) >= 50:
+            raise Refused("oauth_client_limit", 409)
+        clients[identifier] = details
+        self.mark_applied(row, state)
+        controller.store.save(state)
+        controller.oauth.remember({"client": details})
+        self.finish_intake(row["id"])
+        controller.runtime.gateway.audit.write("configuration_client_installed", client=client.id, detail=row["id"])
+        return self.view(row)
 
     @staticmethod
     def validate_permissions(cfg, client_id, args):
@@ -337,8 +390,6 @@ class Provisioning:
         if set(body) - {"revision", "staged_version"}:
             raise Refused("proposal_changed", 409)
         credentials = self.staged(row, body.pop("staged_version", None)) if self.needs_credentials(args) else {}
-        if args["kind"] == "oauth_client" and operation == "oauth-clients/save":
-            return body | {key: args[key] for key in ("id", "issuer")} | credentials
         expected = "oauth/mcp/start" if args.get("auth") == "oauth" else "connections/preview"
         if args["kind"] != "http_mcp" or expected != operation:
             raise Refused("proposal_changed", 409)
@@ -359,6 +410,8 @@ class Provisioning:
             raise Refused("proposal_limit", 409)
         row = {"id": secrets.token_hex(16), "client": client.id, "token": client.token_sha256,
                "config": args, "expires_at": int(time.time()) + 86400}
+        if oauth_draft(args):
+            row["oauth_draft"] = True
         if self.status(row) != "pending":
             raise Refused("configuration_already_exists", 409)
         self.save_row(row)
@@ -407,6 +460,13 @@ class ConfigConnection:
     def prepare(self, gateway, client_id, name, args):
         if name == PROPOSE:
             args = self.provisioning.validate(gateway, client_id, args)
+            if "proposal" in args:
+                client = next(c for c in gateway.cfg.clients if c.id == client_id)
+                _, staged = self.provisioning.checked_oauth(client, args)
+                args["_oauth_review"] = {"oauth_client": {
+                    "id": args["id"], "issuer": args["issuer"], "client_id": staged["client_id"],
+                    "auth_method": staged["auth_method"], "staged_version": args["staged_version"],
+                }}
         return {**args, "_calling_agent": client_id}
 
     async def call(self, name, arguments):
@@ -416,7 +476,11 @@ class ConfigConnection:
             if name == READ:
                 value = self.provisioning.read(gateway, client)
             elif name == PROPOSE:
-                value = self.provisioning.submit(gateway, client, {k: v for k, v in arguments.items() if k != "_calling_agent"})
+                args = {k: v for k, v in arguments.items() if k not in ("_calling_agent", "_oauth_review")}
+                if "proposal" in args:
+                    value = self.provisioning.install_oauth(client, args)
+                else:
+                    value = self.provisioning.submit(gateway, client, args)
             else:
                 return text("Unknown tool.", is_error=True)
         except Refused as exc:

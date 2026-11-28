@@ -43,3 +43,12 @@
     width: 100%; max-width: none; height: var(--login-height, 100dvh); max-height: none;
     padding-bottom: env(safe-area-inset-bottom); }
 }
+
+.oauth-client-row {
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+.oauth-client-row p {
+  margin-bottom: 6px;
+}
