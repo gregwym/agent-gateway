@@ -18,6 +18,7 @@ from passkey_helpers import Authenticator, Page, approval_config, request_id_in
 from service_helpers import free_port
 
 from agent_gateway.connectors import gateway_config
+from agent_gateway.credentials import EncryptedFileStore
 from agent_gateway.request_store import RequestStore
 from test_admin import change, rpc, setup, state, web_gateway
 from test_admin_remote import ISSUER, Remote, URL, apply, consent_complete
@@ -299,7 +300,11 @@ async def test_prepared_oauth_uses_staged_credentials_and_applies_exact_agent_gr
             if not use_digest:
                 assert (await runner.post(other["intake_url"], headers=auth)).status_code == 200
 
-        assert credentials["client_secret"].encode() not in (tmp_path / "admin.enc.staged").read_bytes()
+        provisioning = gw.app.state.admin.provisioning
+        oauth_store, oauth_entry = provisioning.intake_location({"id": oauth["id"], "oauth_draft": True})
+        other_store, other_entry = provisioning.intake_location({"id": other["id"], "oauth_draft": True})
+        assert oauth_entry in oauth_store.names()
+        assert credentials["client_secret"].encode() not in (tmp_path / "admin.enc.prepared").read_bytes()
         data = await state(http)
         review = next(row for row in data["config_proposals"] if row["id"] == oauth["id"])
         assert review["staged_client_id"] == credentials["client_id"]
@@ -320,9 +325,9 @@ async def test_prepared_oauth_uses_staged_credentials_and_applies_exact_agent_gr
         assert replay["result"]["isError"]
         assert (await state(http))["revision"] == data["revision"]
         assert not upstream.requests
-        assert oauth["id"] not in gw.app.state.admin.provisioning.intake.names()
+        assert oauth_entry not in oauth_store.names()
         assert (await change(http, "proposals/reject", id=other["id"])).status_code == 200
-        assert other["id"] not in gw.app.state.admin.provisioning.intake.names()
+        assert other_entry not in other_store.names()
         if use_digest:
             async with httpx2.AsyncClient(trust_env=False) as runner:
                 response = await runner.put(other["intake_url"], headers=new_auth, json=credentials)
@@ -352,14 +357,16 @@ async def test_prepared_oauth_uses_staged_credentials_and_applies_exact_agent_gr
                 assert staged.status_code == 200
                 replay = await runner.put(expired["intake_url"], headers=stage_auth, json=credentials)
                 assert replay.status_code == 401
-                intake_store = gw.app.state.admin.provisioning.intake
-                record = json.loads(intake_store.get(expired["id"]))
-                intake_store.set(expired["id"], json.dumps(record | {"expires_at": 0}))
+                intake_store, entry = provisioning.intake_location({"id": expired["id"], "oauth_draft": True})
+                record = json.loads(intake_store.get(entry))
+                intake_store.set(entry, json.dumps(record | {"expires_at": 0}))
                 attempt = await invoke("gateway_config_provision", "expired-install", expiry_args | {
                     "prepared": True, "proposal": expired["id"], "staged_version": staged.json()["version"],
                 })
                 assert attempt["result"]["isError"]
                 assert "proposal_credentials_changed" in json.dumps(attempt)
+                provisioning.prune_intake()
+                assert entry not in intake_store.names()
         assert not upstream.requests
         assert all(client["id"] != "expired-client" for client in (await state(http))["oauth_clients"])
 
@@ -547,10 +554,10 @@ async def test_oauth_submissions_use_existing_delegation_and_isolate_concurrent_
         await prepare_client(TOKEN_HOUSE, "expiring-client", expired)
         submission = await submit(TOKEN_HOUSE, "expiry-submission", staged["expiring-client"])
         approval_id = request_id_in(submission["structuredContent"]["approval_url"])
-        intake = gw.app.state.admin.provisioning.intake
         draft_id = drafts["expiring-client"]["id"]
-        record = json.loads(intake.get(draft_id))
-        intake.set(draft_id, json.dumps(record | {"expires_at": 0}))
+        intake, entry = gw.app.state.admin.provisioning.intake_location({"id": draft_id, "oauth_draft": True})
+        record = json.loads(intake.get(entry))
+        intake.set(entry, json.dumps(record | {"expires_at": 0}))
         await prepare_client(TOKEN_HOUSE, "replacement-client", expired)
         replacement_id = drafts["replacement-client"]["id"]
         assert replacement_id == draft_id
@@ -561,3 +568,63 @@ async def test_oauth_submissions_use_existing_delegation_and_isolate_concurrent_
         stale = await submit(TOKEN_HOUSE, "expiry-submission")
         assert stale["structuredContent"]["status"] == "cancelled"
         assert "expires-after-submission" not in gw.app.state.admin.oauth.clients()
+
+
+async def test_staged_oauth_submission_survives_legacy_intake_cleanup_and_restart(tmp_path):
+    port = free_port()
+    origin = f"http://localhost:{port}"
+    raw = approval_config(origin=origin)
+    raw["admin"] = {"owner": "person_a", "state": "admin.enc"}
+    raw["server"]["tool_discovery"] = "search"
+    path = await prepare(tmp_path, raw)
+    page = Page(origin, origin)
+
+    async def call(tool, key, arguments=None):
+        params = {"idempotency_key": key, "wait_seconds": 10}
+        if arguments is not None:
+            params.update(connection="gateway_config", tool="gateway_config_" + tool, arguments=arguments)
+        response = await rpc(origin, TOKEN_HOUSE, "tools/call", {"name": "gateway_call_tool", "arguments": params})
+        return response.json()["result"]
+
+    config = {"kind": "oauth_client", "id": "rollback-client", "issuer": ISSUER, "prepared": True}
+    async with web_gateway(tmp_path, path=path, port=port) as (_, http, _, _):
+        owner, _ = await setup(http, origin, path)
+        assert (await change(http, "permissions/connection", client="shared-agent", connection="gateway_config",
+                             access="read_write")).status_code == 200
+        ticket, digest = upload_token()
+        reply = await call("provision", "rollback-draft", config | {"intake_sha256": digest})
+        draft = json.loads(reply["content"][-1]["text"])
+        async with httpx2.AsyncClient(trust_env=False) as delivery:
+            upload = await delivery.put(draft["intake_url"], headers={"Authorization": "Bearer " + ticket},
+                                        json={"client_id": "synthetic-rollback-client", "client_secret": secrets.token_urlsafe(24)})
+        assert upload.status_code == 200
+        version = upload.json()["version"]
+        submitted = await call("provision", "rollback-submit", config | {"proposal": draft["id"], "staged_version": version})
+        approval_url = submitted["structuredContent"]["approval_url"]
+
+    # Replay the on-disk cleanup contract of 0.29.2 between the two launches.
+    # Its sweeper recognizes only "proposals" and removes unmatched legacy intake.
+    master = tmp_path / "master.key"
+    intake = EncryptedFileStore(tmp_path / "admin.enc.staged", master)
+    prepared = EncryptedFileStore(tmp_path / "admin.enc.prepared", master)
+    intake.set("legacy-orphan", json.dumps({"expires_at": int(time.time()) + 600}))
+    legacy = json.loads(prepared.get("proposals")) if "proposals" in prepared.names() else []
+    assert draft["id"] not in {row["id"] for row in legacy}
+    pending = {row["id"] for row in legacy if row["expires_at"] > time.time()}
+    for identifier in intake.names():
+        if identifier not in pending or json.loads(intake.get(identifier))["expires_at"] <= time.time():
+            intake.delete(identifier)
+    assert intake.names() == []
+
+    async with web_gateway(tmp_path, path=path, port=port) as (gw, _, _, _):
+        # The current sweeper also preserves staging for a live OAuth draft.
+        gw.app.state.admin.provisioning.prune_intake()
+        read = await call("read", "read-after-rollback", {})
+        [proposal] = json.loads(read["content"][-1]["text"])["proposals"]
+        assert proposal["id"] == draft["id"] and proposal["status"] == "pending"
+        assert proposal["staged_version"] == version and proposal["approval_url"] == approval_url
+        status, _ = await page.decide("approve", request_id_in(approval_url), owner, origin=origin)
+        assert status == 200
+        installed = await call("provision", "rollback-submit")
+        assert installed["structuredContent"]["status"] == "succeeded"
+        assert "rollback-client" in gw.app.state.admin.oauth.clients()

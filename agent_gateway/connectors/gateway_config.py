@@ -21,6 +21,7 @@ KINDS = {"oauth_client", "http_mcp"}
 GRANT_EFFECT = {"read": "allow", "write": "approval_required", "write_direct": "allow"}
 SETTING_KEYS = ("url", "auth", "service", "scope", "oauth_client", "header")
 INTAKE_TTL = 900
+OAUTH_INTAKE_PREFIX = "oauth-intake-"
 
 
 def oauth_draft(args):
@@ -137,7 +138,7 @@ class Provisioning:
             required = self.needs_credentials(row["config"])
             view["credentials_required"] = required
             if required and status == "pending":
-                record = self.intake_record(row["id"])
+                record = self.intake_record(row)
                 if record and "version" in record:
                     view["staged_version"] = record["version"]
                     view["staged_expires_at"] = record["expires_at"]
@@ -236,7 +237,7 @@ class Provisioning:
         self.mark_applied(row, state)
         controller.store.save(state)
         controller.oauth.remember({"client": details})
-        self.finish_intake(row["id"])
+        self.finish_intake(row)
         controller.runtime.gateway.audit.write("configuration_client_installed", client=client.id, detail=row["id"])
         return self.view(row)
 
@@ -308,11 +309,23 @@ class Provisioning:
     def needs_credentials(args):
         return args["kind"] == "oauth_client" or args.get("auth") in ("bearer", "header")
 
-    def intake_record(self, identifier):
-        if identifier not in self.intake.names():
+    def intake_location(self, row):
+        identifier = row["id"]
+        # Older gateways sweep every entry in the legacy intake file. They only
+        # read their own proposal key in the prepared file.
+        if row.get("oauth_draft"):
+            return self.prepared, OAUTH_INTAKE_PREFIX + identifier
+        return self.intake, identifier
+
+    @staticmethod
+    def active_intake(store, key):
+        if key not in store.names():
             return None
-        record = json.loads(self.intake.get(identifier))
+        record = json.loads(store.get(key))
         return record if record["expires_at"] > time.time() else None
+
+    def intake_record(self, row):
+        return self.active_intake(*self.intake_location(row))
 
     def issue_intake(self, row, caller):
         if row["client"] != caller.client_id or not hmac.compare_digest(row["token"], caller.token_sha256):
@@ -326,20 +339,21 @@ class Provisioning:
         return {"token": token, "expires_at": expires}
 
     def reserve_intake(self, row, digest):
-        identifier = row["id"]
-        record = self.intake_record(identifier)
+        store, key = self.intake_location(row)
+        record = self.active_intake(store, key)
         if record:
             if "version" in record:
                 return None
             if record["hash"] == digest:
                 return record["expires_at"]
         expires = min(int(time.time()) + INTAKE_TTL, row["expires_at"])
-        self.intake.set(identifier, json.dumps({"hash": digest, "expires_at": expires}))
+        store.set(key, json.dumps({"hash": digest, "expires_at": expires}))
         return expires
 
     def stage(self, row, token, body):
-        identifier, args = row["id"], row["config"]
-        record = self.intake_record(identifier)
+        args = row["config"]
+        store, key = self.intake_location(row)
+        record = self.active_intake(store, key)
         if not record or not hmac.compare_digest(record.get("hash", ""), hash_token(token)):
             raise Refused("invalid_intake_token", 401)
         if args["kind"] == "oauth_client":
@@ -356,34 +370,33 @@ class Provisioning:
         if any(v.startswith("agw_") for v in value.values()):
             raise Refused("invalid_argument", 400)
         version = secrets.token_hex(16)
-        self.intake.set(identifier, json.dumps({"expires_at": record["expires_at"], "version": version, "value": value}))
-        self.controller.runtime.gateway.audit.write("configuration_credentials_staged", detail=identifier)
+        store.set(key, json.dumps({"expires_at": record["expires_at"], "version": version, "value": value}))
+        self.controller.runtime.gateway.audit.write("configuration_credentials_staged", detail=row["id"])
         return {"version": version, "expires_at": record["expires_at"]}
 
     def staged(self, row, version):
-        record = self.intake_record(row["id"])
+        record = self.intake_record(row)
         if not record or "version" not in record or record["version"] != version:
             raise Refused("proposal_credentials_changed", 409)
         return record["value"]
 
-    def discard_intake(self, identifier):
-        if identifier in self.intake.names():
-            self.intake.delete(identifier)
-
-    def finish_intake(self, identifier):
+    def finish_intake(self, row):
         try:
-            self.discard_intake(identifier)
+            store, key = self.intake_location(row)
+            if key in store.names():
+                store.delete(key)
         except Exception:
             self.controller.runtime.gateway.audit.write("provisioning_cleanup_failed", reason="storage_unavailable")
 
     def prune_intake(self):
-        identifiers = self.intake.names()
-        if not identifiers:
+        entries = [(self.intake, key) for key in self.intake.names()]
+        entries += [(self.prepared, key) for key in self.prepared.names() if key.startswith(OAUTH_INTAKE_PREFIX)]
+        if not entries:
             return
-        pending = {row["id"] for row in self.rows() if self.status(row) == "pending"}
-        for identifier in identifiers:
-            if identifier not in pending or not self.intake_record(identifier):
-                self.discard_intake(identifier)
+        pending = {self.intake_location(row) for row in self.rows() if self.status(row) == "pending"}
+        for store, key in entries:
+            if (store, key) not in pending or not self.active_intake(store, key):
+                store.delete(key)
 
     def prepared_body(self, row, operation, body):
         args = row["config"]
@@ -443,7 +456,7 @@ class Provisioning:
         row = self.require(identifier)
         row["rejected"] = True
         self.save_row(row)
-        self.finish_intake(identifier)
+        self.finish_intake(row)
         self.controller.runtime.gateway.audit.write("configuration_proposal_rejected",
                                                     principal=self.controller.auth.owner, detail=identifier)
 

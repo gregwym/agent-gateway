@@ -920,7 +920,7 @@ class AdminController:
                 raise
             self.drafts.pop(body["draft"], None)
             if draft["staged_version"]:
-                self.provisioning.finish_intake(draft["proposal"])
+                self.provisioning.finish_intake(row)
             return result
         if operation == "connections/remove":
             name = body.get("id")
