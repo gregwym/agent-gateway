@@ -87,9 +87,12 @@ class MCPConsent(ConsentSessions):
                 flow["cancel"] = scope
                 auth = self.controller.oauth.auth(conn, redirect_handler=redirect, callback_handler=callback)
                 async with open_client(conn, {}, auth=auth) as client:
-                    flow["definitions"] = {t.name: definition_of(t) for t in await list_all_tools(client)}
+                    tools = await list_all_tools(client)
                 if not self.controller.oauth.get(flow["ref"]).get("tokens"):
-                    raise Refused("oauth_not_required", 400)
+                    await auth.authorize_from_metadata()
+                    async with open_client(conn, {}, oauth=self.controller.oauth) as client:
+                        tools = await list_all_tools(client)
+                flow["definitions"] = {t.name: definition_of(t) for t in tools}
                 flow["phase"] = "ready"
         except Exception as exc:
             reason = oauth_error(exc)

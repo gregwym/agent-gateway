@@ -12,9 +12,9 @@ from mcp.client.auth.utils import issuers_match
 from .admin_config import kind_of, make_connection
 from .gmail_scopes import SCOPE, SCOPES, scope_error
 from .mail_address import email_address
+from .oauth import GOOGLE_ISSUER, GOOGLE_OFFLINE_PARAMS
 from .passkey import Refused
 
-GOOGLE_ISSUER = "https://accounts.google.com"
 AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN = "https://oauth2.googleapis.com/token"
 PROFILE = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
@@ -146,9 +146,9 @@ class GoogleConsent(ConsentSessions):
                              "verifier": verifier, "phase": "pending", "expected_account": expected_account}
         return {"url": AUTHORIZE + "?" + urlencode({
             "client_id": conn.env["GMAIL_CLIENT_ID"], "redirect_uri": self.redirect,
-            "response_type": "code", "scope": " ".join(SCOPES[access]), "access_type": "offline", "prompt": "consent select_account",
+            "response_type": "code", "scope": " ".join(SCOPES[access]), **GOOGLE_OFFLINE_PARAMS, "prompt": "consent select_account",
             "state": state, "code_challenge": websafe_encode(hashlib.sha256(verifier.encode()).digest()),
-            "code_challenge_method": "S256", "include_granted_scopes": "false",
+            "code_challenge_method": "S256",
         })}
 
     def _http(self):

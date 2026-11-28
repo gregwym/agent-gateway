@@ -9,14 +9,23 @@ import logging
 import re
 import secrets
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import anyio
 import httpx2
 from mcp.client.auth.oauth2 import OAuthClientProvider
-from mcp.client.auth.utils import create_client_registration_request, extract_field_from_www_auth, issuers_match
+from mcp.client.auth.utils import (
+    build_oauth_authorization_server_metadata_discovery_urls,
+    build_protected_resource_metadata_discovery_urls,
+    create_client_registration_request,
+    create_oauth_metadata_request,
+    extract_field_from_www_auth,
+    issuers_match,
+)
 from mcp.client.auth.exceptions import OAuthFlowError, OAuthRegistrationError, OAuthTokenError
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthMetadata, OAuthToken, ProtectedResourceMetadata
+from mcp.shared.auth_utils import resource_url_from_server_url
+from pydantic import ValidationError
 
 from .config import NAME
 from .credentials import EncryptedFileStore
@@ -61,6 +70,9 @@ def oauth_error(exc):
 
 
 _CLIENT_METHODS = {"none", "client_secret_post", "client_secret_basic"}
+_MAX_OAUTH_RESPONSE = 2_000_000
+GOOGLE_ISSUER = "https://accounts.google.com"
+GOOGLE_OFFLINE_PARAMS = {"access_type": "offline", "include_granted_scopes": "false"}
 
 
 def system_client_details(body):
@@ -82,6 +94,41 @@ def system_client_details(body):
 def _origin(url):
     parsed = urlsplit(url)
     return parsed.hostname, parsed.port or 443
+
+
+async def _oauth_control_response(http, request):
+    https_url(str(request.url))
+    request.headers["Accept-Encoding"] = "identity"
+    with anyio.fail_after(10):
+        response = await http.send(request, stream=True)
+        try:
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise Refused("oauth_invalid_response", 400)
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(body) + len(chunk) > _MAX_OAUTH_RESPONSE:
+                    raise Refused("oauth_invalid_response", 400)
+                body.extend(chunk)
+            return httpx2.Response(response.status_code, content=bytes(body), request=request)
+        finally:
+            await response.aclose()
+
+
+async def _discover_metadata(http, urls, source, schema):
+    for url in urls:
+        https_url(url)
+        if _origin(url) != _origin(source):
+            raise Refused("oauth_discovery_failed", 400)
+        response = await _oauth_control_response(http, create_oauth_metadata_request(url))
+        if response.status_code in (400, 404):
+            continue
+        if response.status_code != 200:
+            raise Refused("oauth_discovery_failed", 400)
+        try:
+            return schema.model_validate_json(response.content)
+        except ValidationError:
+            raise Refused("oauth_discovery_failed", 400) from None
+    raise Refused("oauth_metadata_missing", 400)
 
 
 def requested_scope(url, scope):
@@ -282,6 +329,43 @@ class ManagedOAuth(OAuthClientProvider):
                          redirect_handler, callback_handler, client_metadata_url=record.get("client_metadata_url"))
         self.context.lock = vault.locks.setdefault(ref, anyio.Lock())
 
+    async def authorize_from_metadata(self):
+        record = self.vault.get(self.ref)
+        if not self.interactive or not record.get("system_client"):
+            raise Refused("oauth_not_required", 400)
+        if not record.get("requested_scope"):
+            raise Refused("oauth_scope_required", 400)
+
+        resource = record["url"]
+        async with self.context.lock, self.vault._http() as http:
+            await self._initialize()
+            prm = await _discover_metadata(http, build_protected_resource_metadata_discovery_urls(None, resource),
+                                           resource, ProtectedResourceMetadata)
+            if str(prm.resource) != resource_url_from_server_url(resource):
+                raise Refused("oauth_discovery_failed", 400)
+            issuer = self._select_authorization_server([str(url) for url in prm.authorization_servers])
+            meta = await _discover_metadata(http, build_oauth_authorization_server_metadata_discovery_urls(issuer, resource),
+                                            issuer, OAuthMetadata)
+            if not issuers_match(issuer, str(meta.issuer)):
+                raise Refused("oauth_issuer_changed", 400)
+            self.context.protected_resource_metadata = prm
+            self.context.oauth_metadata = meta
+            self.context.auth_server_url = record["issuer"] = str(meta.issuer)
+
+            if issuers_match(str(meta.issuer), GOOGLE_ISSUER):
+                redirect = self.context.redirect_handler
+
+                async def google_redirect(url):
+                    target = urlsplit(url)
+                    params = dict(parse_qsl(target.query, keep_blank_values=True))
+                    params.update(GOOGLE_OFFLINE_PARAMS, prompt="consent")
+                    await redirect(target._replace(query=urlencode(params)).geturl())
+
+                self.context.redirect_handler = google_redirect
+
+            request = await self._perform_authorization()
+            await self._handle_token_response(await _oauth_control_response(http, request))
+
     def _select_authorization_server(self, advertised):
         record = self.vault.get(self.ref)
         expected = record.get("issuer")
@@ -374,9 +458,9 @@ class ManagedOAuth(OAuthClientProvider):
                     # a live event stream. Only buffer OAuth control responses.
                     if outbound is not request:
                         size = response.headers.get("content-length", "")
-                        if size.isascii() and size.isdecimal() and (len(size) > 20 or int(size) > 2_000_000):
+                        if size.isascii() and size.isdecimal() and (len(size) > 20 or int(size) > _MAX_OAUTH_RESPONSE):
                             raise Refused("oauth_invalid_response", 400)
-                        if len(await response.aread()) > 2_000_000:
+                        if len(await response.aread()) > _MAX_OAUTH_RESPONSE:
                             raise Refused("oauth_invalid_response", 400)
                     try:
                         outbound = await flow.asend(response)

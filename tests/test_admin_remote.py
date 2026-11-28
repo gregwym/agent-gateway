@@ -38,18 +38,32 @@ class Remote:
         self.extra = False
         self.no_registration = False
         self.issuer = ISSUER
+        self.advertised_issuer = None
+        self.token_endpoint = None
+        self.oidc_issuer_parameter = False
         self.pkce = ['S256']
-        monkeypatch.setattr(upstream, 'http_client', lambda **kw: httpx2.AsyncClient(transport=httpx2.MockTransport(self.handle), **kw))
+
+        def client(**kwargs):
+            return httpx2.AsyncClient(transport=httpx2.MockTransport(self.handle), **kwargs)
+        monkeypatch.setattr(upstream, 'http_client', client)
+        monkeypatch.setattr(OAuthVault, '_http', lambda _: client(trust_env=False, follow_redirects=False, timeout=10))
 
     def handle(self, request):
         self.requests.append(request)
         url = str(request.url)
         if url == self.metadata_url:
-            return httpx2.Response(200, json={'resource': self.url, 'authorization_servers': [self.issuer], 'scopes_supported': self.grant_scope.split()})
+            scopes = self.grant_scope.split()
+            if self.mode == 'anonymous':
+                scopes.append('example.extra')
+            return httpx2.Response(200, json={'resource': self.url, 'authorization_servers': [self.advertised_issuer or self.issuer],
+                                            'scopes_supported': scopes})
         if '/.well-known/' in url:
-            data = {'issuer': self.issuer, 'authorization_endpoint': self.issuer + '/authorize', 'token_endpoint': self.issuer + '/token',
+            data = {'issuer': self.issuer, 'authorization_endpoint': self.issuer + '/authorize',
+                    'token_endpoint': self.token_endpoint or self.issuer + '/token',
                     'response_types_supported': ['code'], 'code_challenge_methods_supported': self.pkce,
                     'token_endpoint_auth_methods_supported': ['none', 'client_secret_post', 'client_secret_basic']}
+            if self.oidc_issuer_parameter:
+                data['authorization_response_iss_parameter_supported'] = True
             if self.cimd:
                 data['client_id_metadata_document_supported'] = True
             if not self.no_registration:
@@ -79,7 +93,8 @@ class Remote:
         assert url == self.url, url
         authenticated = self.mode == 'none' or request.headers.get('Authorization') == 'Bearer ' + self.access or (
             self.mode == 'header' and request.headers.get('X-API-Key') == self.access)
-        if not authenticated:
+        publicly_visible = self.mode == 'anonymous' and (request.method != 'POST' or json.loads(request.content)['method'] != 'tools/call')
+        if not authenticated and not publicly_visible:
             return httpx2.Response(401, headers={'WWW-Authenticate': f'Bearer resource_metadata="{self.metadata_url}"'}, json={'error':'unauthorized'})
         if self.denied:
             return httpx2.Response(403, headers={'WWW-Authenticate':'Bearer error="insufficient_scope"'} if self.denied == 'scope' else {})
@@ -95,6 +110,8 @@ class Remote:
             result = {'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'simulated','version':'1'}}
         elif method == 'tools/list':
             names = ['read.note'] if not body.get('params', {}).get('cursor') else ['write.note'] + (['new.note'] if self.extra else [])
+            if not authenticated:
+                names = ['public.note']
             result = {'tools':[{'name': name, 'description':'A simulated operation', 'inputSchema':{'type':'object','properties':{}},
                                'annotations': {'readOnlyHint': True}} for name in names]}
             if names == ['read.note']:
@@ -143,8 +160,8 @@ async def consent_start(http, remote, *, name='remote-notes', **settings):
     return remote.query
 
 
-async def consent_complete(http, remote):
-    reply = await http.get('/admin/oauth/mcp/callback', params={'state':remote.query['state'][0], 'code':'fake-code'})
+async def consent_complete(http, remote, **callback):
+    reply = await http.get('/admin/oauth/mcp/callback', params={'state':remote.query['state'][0], 'code':'fake-code', **callback})
     assert reply.status_code == 303, reply.text
     key = parse_qs(urlsplit(reply.headers['location']).query)['mcp_oauth'][0]
     return await http.post('/admin/api/oauth/mcp/complete', json={'id':key})
@@ -155,6 +172,95 @@ async def apply(http, response, tools=None):
     result = response.json()
     return await change(http, 'connections/apply', draft=result['draft'], reviewed=True,
                         tools=tools or [{'upstream': 'read.note', 'access':'read'}, {'upstream':'write.note', 'access':'write'}])
+
+
+@pytest.mark.parametrize('trailing_slash', ['', '/'])
+async def test_anonymous_oauth_discovers_system_google_client_and_refreshes(tmp_path, monkeypatch, trailing_slash):
+    remote = Remote(monkeypatch, 'anonymous')
+    remote.issuer = 'https://accounts.google.com'
+    remote.advertised_issuer = remote.issuer + '/'
+    remote.token_endpoint = 'https://oauth2.googleapis.com/token'
+    remote.oidc_issuer_parameter = True
+    remote.grant_scope = 'notes.read'
+    async with web_gateway(tmp_path) as (gw, http, origin, path):
+        await setup(http, origin, path)
+        saved = await change(http, 'oauth-clients/save', id='saved', issuer=remote.issuer + trailing_slash,
+                             client_id='saved-id', client_secret='private-system-secret', auth_method='client_secret_post')
+        assert saved.status_code == 200, saved.text
+        settings = {'oauth_client': 'saved', 'scope': remote.grant_scope}
+        query = await consent_start(http, remote, **settings)
+        assert {key: query[key] for key in ('scope', 'access_type', 'prompt', 'include_granted_scopes')} == {
+            'scope': ['notes.read'], 'access_type': ['offline'], 'prompt': ['consent'], 'include_granted_scopes': ['false'],
+        }
+        bad = await consent_complete(http, remote, iss='https://wrong.example.test')
+        assert bad.status_code == 400 and bad.json()['error'] == 'oauth_callback_invalid'
+        assert remote.tokens == 0
+        await consent_start(http, remote, **settings)
+        reviewed = await consent_complete(http, remote, iss=remote.issuer)
+        assert reviewed.status_code == 200, reviewed.text
+        replay = await http.get('/admin/oauth/mcp/callback', params={'state': remote.query['state'][0], 'code': 'fake-code'})
+        assert replay.status_code == 409, replay.text
+        assert not remote.calls
+        assert [tool['name'] for tool in reviewed.json()['definitions']] == ['read.note', 'write.note']
+        assert (await apply(http, reviewed, [{'upstream':'read.note', 'access':'read'}])).status_code == 200
+        assert (await change(http, 'permissions/connection', client='shared-agent', connection='remote-notes', access='read')).status_code == 200
+        admin = gw.app.state.admin
+        ref = next(conn.oauth_ref for conn in admin.runtime.gateway.cfg.connections if conn.id == 'remote-notes')
+        admin.oauth.get(ref)['expires'] = 0
+        reply = (await rpc(origin, TOKEN_HOUSE, 'tools/call', {'name':'remote_notes_read_note', 'arguments':{}})).json()
+        assert not reply['result'].get('isError') and remote.tokens == 2, reply
+        assert [r['name'] for r in remote.calls] == ['read.note']
+        token_requests = [req for req in remote.requests if str(req.url) == remote.token_endpoint]
+        assert [parse_qs(req.content.decode())['client_secret'] for req in token_requests] == [['private-system-secret']] * 2
+        for request in remote.requests:
+            if request not in token_requests:
+                assert b'private-system-secret' not in request.content
+            if str(request.url) != URL:
+                assert not request.headers.get('Authorization')
+
+
+@pytest.mark.parametrize(('case', 'error'), [
+    ('cross_origin', 'oauth_discovery_failed'),
+    ('wrong_resource', 'oauth_discovery_failed'),
+    ('wrong_issuer', 'oauth_issuer_changed'),
+    ('missing', 'oauth_metadata_missing'),
+    ('timeout', 'connector_timeout'),
+    ('oversize', 'oauth_invalid_response'),
+    ('missing_scope', 'oauth_scope_required'),
+])
+async def test_anonymous_oauth_refuses_unusable_metadata(tmp_path, monkeypatch, case, error):
+    remote = Remote(monkeypatch, 'anonymous')
+    handle = remote.handle
+
+    def substitute(request):
+        if '/.well-known/oauth-protected-resource' in request.url.path:
+            response = {
+                'cross_origin': lambda: httpx2.Response(302, headers={'Location': 'https://wrong.example.test/metadata'}),
+                'wrong_resource': lambda: httpx2.Response(200, json={'resource': URL + '/other', 'authorization_servers': [ISSUER]}),
+                'wrong_issuer': lambda: httpx2.Response(200, json={'resource': URL, 'authorization_servers': [ISSUER + '/other']}),
+                'missing': lambda: httpx2.Response(404),
+                'oversize': lambda: httpx2.Response(200, stream=StreamingBody(b' ' * 2_000_001)),
+            }.get(case)
+            if case == 'timeout':
+                raise httpx2.ReadTimeout('simulated timeout', request=request)
+            if response:
+                remote.requests.append(request)
+                return response()
+        return handle(request)
+
+    remote.handle = substitute
+    async with web_gateway(tmp_path) as (_, http, origin, path):
+        await setup(http, origin, path)
+        saved = await change(http, 'oauth-clients/save', id='saved', issuer=ISSUER, client_id='saved-id', client_secret='private-system-secret')
+        assert saved.status_code == 200, saved.text
+        settings = {'url': URL, 'auth': 'oauth', 'oauth_client': 'saved'}
+        if case != 'missing_scope':
+            settings['scope'] = 'notes.read'
+        started = await change(http, 'oauth/mcp/start', kind='remote', id='remote-notes', owner='person_a', settings=settings)
+        assert started.status_code == 422 and started.json()['error'] == error, started.text
+        assert all(req.url.host == 'mcp.example.test' for req in remote.requests)
+        assert all(b'private-system-secret' not in req.content and not req.headers.get('Authorization') for req in remote.requests)
+        assert not remote.calls
 
 
 @pytest.mark.parametrize('mode', ['none', 'bearer', 'header'])
