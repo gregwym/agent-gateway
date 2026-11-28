@@ -329,11 +329,11 @@ class ManagedOAuth(OAuthClientProvider):
                          redirect_handler, callback_handler, client_metadata_url=record.get("client_metadata_url"))
         self.context.lock = vault.locks.setdefault(ref, anyio.Lock())
 
-    async def authorize_from_metadata(self):
+    async def authorize_from_metadata(self, configured_scope: str | None):
         record = self.vault.get(self.ref)
         if not self.interactive or not record.get("system_client"):
             raise Refused("oauth_not_required", 400)
-        if not record.get("requested_scope"):
+        if not configured_scope or not configured_scope.strip():
             raise Refused("oauth_scope_required", 400)
 
         resource = record["url"]

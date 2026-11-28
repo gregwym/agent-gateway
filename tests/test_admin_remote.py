@@ -227,9 +227,12 @@ async def test_anonymous_oauth_discovers_system_google_client_and_refreshes(tmp_
     ('timeout', 'connector_timeout'),
     ('oversize', 'oauth_invalid_response'),
     ('missing_scope', 'oauth_scope_required'),
+    ('implicit_scope', 'oauth_scope_required'),
+    ('blank_scope', 'oauth_scope_required'),
 ])
 async def test_anonymous_oauth_refuses_unusable_metadata(tmp_path, monkeypatch, case, error):
-    remote = Remote(monkeypatch, 'anonymous')
+    url = 'https://mcp.linear.app/mcp/readonly' if case == 'implicit_scope' else URL
+    remote = Remote(monkeypatch, 'anonymous', url=url)
     handle = remote.handle
 
     def substitute(request):
@@ -253,12 +256,12 @@ async def test_anonymous_oauth_refuses_unusable_metadata(tmp_path, monkeypatch, 
         await setup(http, origin, path)
         saved = await change(http, 'oauth-clients/save', id='saved', issuer=ISSUER, client_id='saved-id', client_secret='private-system-secret')
         assert saved.status_code == 200, saved.text
-        settings = {'url': URL, 'auth': 'oauth', 'oauth_client': 'saved'}
-        if case != 'missing_scope':
-            settings['scope'] = 'notes.read'
+        settings = {'url': url, 'auth': 'oauth', 'oauth_client': 'saved'}
+        if case not in ('missing_scope', 'implicit_scope'):
+            settings['scope'] = '  ' if case == 'blank_scope' else 'notes.read'
         started = await change(http, 'oauth/mcp/start', kind='remote', id='remote-notes', owner='person_a', settings=settings)
         assert started.status_code == 422 and started.json()['error'] == error, started.text
-        assert all(req.url.host == 'mcp.example.test' for req in remote.requests)
+        assert all(req.url.host == urlsplit(url).hostname for req in remote.requests)
         assert all(b'private-system-secret' not in req.content and not req.headers.get('Authorization') for req in remote.requests)
         assert not remote.calls
 

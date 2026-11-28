@@ -89,7 +89,7 @@ class MCPConsent(ConsentSessions):
                 async with open_client(conn, {}, auth=auth) as client:
                     tools = await list_all_tools(client)
                 if not self.controller.oauth.get(flow["ref"]).get("tokens"):
-                    await auth.authorize_from_metadata()
+                    await auth.authorize_from_metadata(flow["body"]["settings"].get("scope"))
                     async with open_client(conn, {}, oauth=self.controller.oauth) as client:
                         tools = await list_all_tools(client)
                 flow["definitions"] = {t.name: definition_of(t) for t in tools}
