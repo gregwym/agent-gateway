@@ -65,6 +65,7 @@ const messages = {
   oauth_pkce_required: ["The authorization server must support PKCE S256.", "授权服务器必须支持 PKCE S256。"],
   oauth_client_registration_required: ["This server does not support automatic client registration. Enter a registered client ID and issuer.", "此服务器不支持自动注册客户端，请填写已注册的客户端 ID 和 issuer。"],
   oauth_scope_rejected: ["The authorization does not permit this operation. Reauthorize with the required scopes.", "当前授权范围不允许此操作，请使用所需 scope 重新授权。"],
+  oauth_scope_required: ["Set the requested scopes before authorizing this MCP connection.", "请先为此 MCP 连接明确填写请求的权限范围，再开始授权。"],
   oauth_token_rejected: ["The authorization server rejected the token request. Check client settings and authorize again.", "授权服务器拒绝了 Token 请求，请检查客户端设置并重新授权。"],
   oauth_refresh_failed: ["The authorization server could not refresh the token. Check its availability and retry.", "授权服务器未能刷新 Token，请检查服务可用性后重试。"],
   oauth_not_required: ["This MCP endpoint did not request OAuth. Select no authentication or check the endpoint URL.", "此 MCP 接口没有请求 OAuth，请选择无需认证或核对接口地址。"],
