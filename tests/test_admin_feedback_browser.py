@@ -160,7 +160,10 @@ async def test_prepared_proposals_review_in_browser_without_credential_fields(tm
     remote.grant_scope = "notes.read"
     async with admin_page(tmp_path, 'en-US', path=path, port=port) as (page, origin):
         await page.evaluate("""() => mutate('permissions/connection', {
-          client: 'shared-agent', connection: 'gateway_config', access: 'read_write_direct'
+          client: 'agent-a', connection: 'gateway_config', access: 'read_write_direct'
+        })""")
+        await page.evaluate("""() => mutate('permissions/connection', {
+          client: 'shared-agent', connection: 'gateway_config', access: 'read_write'
         })""")
 
         confirmations = []
@@ -168,24 +171,37 @@ async def test_prepared_proposals_review_in_browser_without_credential_fields(tm
 
         def remember_confirmation(request):
             operation = urlsplit(request.url).path.removeprefix("/admin/api/")
-            if request.method == "POST" and operation in operations and "confirmation" in request.post_data_json:
+            if request.method != "POST":
+                return
+            if operation in operations and "confirmation" in request.post_data_json:
                 confirmations.append(operation)
+            if operation == "/approvals/api/finish" and "response" in request.post_data_json:
+                confirmations.append("submit OAuth client")
 
         page.on("request", remember_confirmation)
 
+        async def invoke(token, key, arguments=None):
+            params = {"idempotency_key": key}
+            if arguments is not None:
+                params.update(connection="gateway_config", tool="gateway_config_provision", arguments=arguments)
+            reply = await rpc(origin, token, "tools/call", {"name": "gateway_call_tool", "arguments": params})
+            return reply.json()["result"]
+
         async def prepare_request(config, credentials=None):
             args = {"prepared": True, **config}
+            oauth_client = config["kind"] == "oauth_client"
+            agent_token = TOKEN_HOUSE if oauth_client else TOKEN_A
             if credentials is not None:
                 token = "agw_intake_" + secrets.token_urlsafe(32)
                 args["intake_sha256"] = hashlib.sha256(token.encode()).hexdigest()
-            response = await rpc(origin, TOKEN_HOUSE, "tools/call", {"name": "gateway_call_tool", "arguments": {
-                "connection": "gateway_config", "tool": "gateway_config_provision",
-                "idempotency_key": config["id"], "arguments": args,
-            }})
-            proposal = json.loads(response.json()["result"]["content"][0]["text"])
-            await page.goto(origin + "/admin/connections")
-            card = page.get_by_role('heading', name='Provisioning requests').locator('..')
+            response = await invoke(agent_token, config["id"], args)
+            proposal = json.loads(response["content"][0]["text"])
+            page_name = "settings" if oauth_client else "connections"
+            await page.goto(origin + "/admin/" + page_name)
+            heading = "System OAuth clients" if oauth_client else "Provisioning requests"
+            card = page.get_by_role('heading', name=heading, exact=True).locator('..')
             row = card.locator('.row').filter(has_text=config["id"])
+            version = None
             if credentials is not None:
                 await playwright.expect(row.get_by_text('Waiting for credentials')).to_be_visible()
                 stage = await anyio.run_process(
@@ -193,21 +209,51 @@ async def test_prepared_proposals_review_in_browser_without_credential_fields(tm
                     input=(token + "\n" + json.dumps(credentials)).encode(),
                     env={key: value for key, value in os.environ.items() if key != "AGW_AGENT_TOKEN"},
                 )
-                assert json.loads(stage.stdout)["proposal"] == proposal["id"]
+                receipt = json.loads(stage.stdout)
+                assert receipt["proposal"] == proposal["id"]
+                version = receipt["version"]
                 assert all(private.encode() not in stage.stdout for private in (token, *credentials.values()))
             await page.goto(proposal["review_url"])
+            if oauth_client:
+                await playwright.expect(row.get_by_text('Ready to submit')).to_be_visible()
+                return proposal, version
             dialog = page.locator('dialog[open]').last
             await playwright.expect(dialog).to_be_visible()
             await playwright.expect(dialog.locator('input')).to_have_count(0)
             return row, dialog
 
-        client, client_review = await prepare_request(
-            {"kind": "oauth_client", "id": "browser-oauth", "issuer": ISSUER},
-            {"client_id": "browser-synthetic-client", "client_secret": "browser-client-secret"},
+        client_config = {"kind": "oauth_client", "id": "browser-oauth", "issuer": ISSUER}
+        client, version = await prepare_request(
+            client_config, {"client_id": "browser-synthetic-client", "client_secret": "browser-client-secret"},
         )
-        await playwright.expect(client_review.get_by_text('OAuth client ID: browser-synthetic-client')).to_be_visible()
-        await client_review.get_by_role('button', name='Approve and save').click()
-        await playwright.expect(client).to_have_count(0)
+        assert not confirmations
+        submission = await invoke(TOKEN_HOUSE, "install-browser-oauth", client_config | {
+            "prepared": True, "proposal": client["id"], "staged_version": version,
+        })
+        approval_url = submission["structuredContent"]["approval_url"]
+        await page.goto(origin + "/admin/connections?proposal=" + client["id"])
+        await playwright.expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
+        assert urlsplit(page.url).path == "/admin/settings"
+        review_link = page.get_by_role('link', name='Review submission', exact=True)
+        await playwright.expect(review_link).to_have_attribute('href', approval_url)
+        await review_link.click()
+        await playwright.expect(page.get_by_text('browser-synthetic-client', exact=True)).to_be_visible()
+        await playwright.expect(page.get_by_text('client_secret_post', exact=True)).to_be_visible()
+        await playwright.expect(page.get_by_text(version, exact=True)).to_be_visible()
+        await playwright.expect(page.get_by_text('browser-client-secret', exact=False)).to_have_count(0)
+        await page.get_by_role('button', name='Approve with passkey', exact=True).click()
+        await playwright.expect(page.get_by_role('heading', name='Completed', exact=True)).to_be_visible()
+        result = await invoke(TOKEN_HOUSE, "install-browser-oauth")
+        assert result["structuredContent"]["status"] == "succeeded"
+        await page.goto(origin + "/admin/settings")
+        installed = page.locator('.row').filter(has_text='browser-oauth')
+        await playwright.expect(installed.get_by_text('Installed', exact=True)).to_be_visible()
+        await installed.get_by_role('button', name='Rename', exact=True).click()
+        editor = page.get_by_role('dialog', name='Rename OAuth client', exact=True)
+        await editor.get_by_label('Display name', exact=True).fill('Synthetic Work')
+        await editor.get_by_role('button', name='Save name', exact=True).click()
+        await page.reload()
+        await playwright.expect(installed).to_contain_text('Synthetic Work (browser-oauth)')
         assert not remote.requests
 
         config = {"kind": "http_mcp", "id": "browser-remote", "url": URL, "auth": auth,
@@ -233,4 +279,4 @@ async def test_prepared_proposals_review_in_browser_without_credential_fields(tm
         await playwright.expect(connection).to_have_count(0)
         await playwright.expect(page.locator('tr[data-connection="browser-remote"]')).to_be_visible()
         review = "oauth/mcp/start" if auth == "oauth" else "connections/preview"
-        assert confirmations == ["oauth-clients/save", review, "connections/apply"]
+        assert confirmations == ["submit OAuth client", review, "connections/apply"]

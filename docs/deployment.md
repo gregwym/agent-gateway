@@ -560,7 +560,7 @@ OAuth 的 access token、refresh token、客户端信息及发现的元数据保
 `gateway_config_read` 或 `gateway_config_provision`。读工具列出可选 OAuth client 引用、
 该 Agent 已获准的远程连接和自己的申请状态。结果不含凭据。
 
-在新申请中设置 `"prepared": true`，让管理员直接审阅并批准。对预注册 OAuth 客户端，提交 `kind`、`id` 和 `issuer`。
+在新申请中设置 `"prepared": true`。对预注册 OAuth 客户端，先用 `kind: oauth_client`、`id` 和 `issuer` 登记草稿。
 对 `http_mcp`，提交端点和认证方式。需要授权 Agent 时，加入 `grants`，每项给出 `client`、上游工具名 `tool` 和 `access`。
 可用权限是 `read`、`write`（调用时需审批）、`write_direct`（调用时无需审批）。
 
@@ -571,16 +571,25 @@ OAuth 的 access token、refresh token、客户端信息及发现的元数据保
 3. 同一个投递程序运行 `agw stage <网关 HTTPS 地址> <申请 ID> --intake-token-stdin`。用私有标准输入管道写入一次性值和换行，再写入凭据 JSON。只有摘要与申请信息经过 MCP。投递程序保留原值和凭据，避免写进日志、命令行参数或聊天。
 
 已有调用方可以继续从安全配置读取申请者的 `AGW_AGENT_TOKEN`，运行 `agw stage <网关 HTTPS 地址> <申请 ID>`，并且仅将凭据 JSON 写入标准输入。
-投递授权有效期为 15 分钟，且不会超过申请有效期。管理员在「待审接入申请」核对配置和权限。
+投递授权有效期为 15 分钟，且不会超过申请有效期。
+
+投递预注册 OAuth 客户端后，原 Agent 再调用 `gateway_config_provision`，填写相同的 `kind`、`id`、`issuer` 和
+`prepared: true`，再填 `proposal`（草稿 ID）和 `staged_version`（`agw stage` 回执的 `version`）。这次调用沿用
+提交工具的现有审批策略。需要审批时，指定审批人在审批页核对名称、发行方、客户端 ID、认证方法和暂存版本。
+批准后网关直接安装。管理员在「设置 → OAuth 客户端」可查看待投递、待提交、待审批和已安装客户端，也可改显示名称。
+连接继续按内部 ID 引用客户端。
+
+对于 `http_mcp` 申请，管理员在「连接器 → 待审接入申请」核对配置和权限。
 需要 OAuth 同意时，先完成上游授权，再审阅工具及其读写类型并应用。申请者用 `gateway_config_read` 确认当前状态。
 
 未设置 `prepared` 的申请沿用原表单。预注册 OAuth client 缺失时，先提交 `{"kind":"oauth_client","id":"example","issuer":"https://auth.example.test"}`。
-管理员在「待审接入申请」打开表单，用 Passkey 保存已在提供商处登记的 client。再提交 `http_mcp` 类型的
+管理员在「设置 → OAuth 客户端」打开表单，用 Passkey 保存已在提供商处登记的 client。再提交 `http_mcp` 类型的
 申请，填写 `id`、`url`、`auth`，需要时填写 `oauth_client` 和 `scope`。使用自动注册时留空
 `oauth_client`。审批前网关只保存待审记录，操作队列和待审列表中的申请字段均加密。管理员确认预览并保存连接后，继续在「权限」按现有规则授予服务工具。
 
+降级到 0.29.2 时，已安装的客户端和现有连接继续使用原内部 ID。新版待提交的 OAuth 草稿和仍有效的暂存凭据保留在加密的 `admin.enc.prepared`，恢复新版后继续。
 降级到 0.27.0 时，已应用的连接、客户端和权限保留。新版待审申请保存在 `admin.enc.prepared`，旧版只显示旧格式的申请。
-`admin.enc.staged` 是短期凭据暂存文件。恢复新版后，过期的暂存凭据需要重新投递。
+`admin.enc.staged` 仍保存其他申请的短时凭据。恢复新版后，过期的暂存凭据需要重新投递。
 
 降级到有「网关配置」连接器的 0.25.0 或 0.26.0 时，可沿用当前连接和授权。降级到更早的版本时，先切回支持移除此连接器的 0.26.0 并在管理页移除。让队列中仍待 Passkey 审批的配置提交过期，或使用
 `agw approval cancel <id>` 取消。备份申请记录时包含 `approvals.sqlite` 与 `admin.enc.proposals`。

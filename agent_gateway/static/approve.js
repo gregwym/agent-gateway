@@ -217,7 +217,8 @@ function showRequest(request) {
   };
   row(facts, t('outcome'), outcomes[request.outcome]?.[ZH ? 1 : 0] || request.outcome);
 
-  if (request.preview) showPreview(request.preview);
+  if (request.preview?.oauth_client) showOAuthClient(request.preview.oauth_client);
+  else if (request.preview) showPreview(request.preview);
 
   const content = el(app, 'div', undefined, 'card');
   el(content, 'p', t('arguments'), 'muted');
@@ -232,6 +233,16 @@ function showRequest(request) {
     act(actions, t('cancel'), 'stop', decide('cancel'));
   }
   el(app, 'p', '', 'muted').id = 'status';
+}
+
+function showOAuthClient(client) {
+  const card = el(app, 'div', undefined, 'card');
+  const fields = el(card, 'dl');
+  const labels = ZH
+    ? ['系统 OAuth 客户端', '发行方', 'OAuth 客户端 ID', '认证方法', '暂存凭据版本']
+    : ['System OAuth client', 'Issuer', 'OAuth client ID', 'Authentication method', 'Staged credential version'];
+  [client.id, client.issuer, client.client_id, client.auth_method, client.staged_version]
+    .forEach((value, index) => row(fields, labels[index], value));
 }
 
 // Subject, sender and date of the messages a mail change names; see mail_preview.py.

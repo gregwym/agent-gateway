@@ -490,7 +490,12 @@ class Gateway:
             except ConnectorError as exc:
                 done("deny", exc.code)
                 return _error(str(exc))
-        return self.policy.effect(principal, route.tool.name, client_id, operation=operation)
+        effect = self.policy.effect(principal, route.tool.name, client_id, operation=operation)
+        from .connectors.gateway_config import ConfigConnection, PROPOSE, oauth_draft
+        if (effect == "approval_required" and route.tool.upstream == PROPOSE
+                and isinstance(self.upstreams[route.conn.id], ConfigConnection) and oauth_draft(arguments)):
+            return "allow"
+        return effect
 
     async def _mail_preview(self, who, route, final_arguments, upstream_arguments):
         """Subject, sender and date of the messages a mail change names, for the approval page.
@@ -539,7 +544,7 @@ class Gateway:
                     return True
         return False
 
-    def _approval_request(self, client, route, final_arguments, *, requires_approval=True):
+    def _approval_request(self, client, route, final_arguments, *, requires_approval=True, review=None):
         from .connectors.gateway_config import ConfigConnection, PROPOSE
 
         return ApprovalRequest(
@@ -549,6 +554,7 @@ class Gateway:
             approvers=self.cfg.approvers_of(route.conn) if requires_approval else (), configuration_revision=self.configuration_revision,
             client_token_sha256=client.token_sha256, background=not requires_approval,
             protect_arguments=(route.tool.upstream == PROPOSE and isinstance(self.upstreams[route.conn.id], ConfigConnection)),
+            preview=review,
             target_sha256=arguments_digest({
                 "connection": route.conn.model_dump(mode="json", exclude={"tools", "mailbox_email", "mailbox_aliases"}),
                 "tool": route.tool.model_dump(mode="json"),
@@ -567,7 +573,11 @@ class Gateway:
         if effect == "deny":
             done("deny", "policy_deny")
             return _error("The Agent does not have permission for this operation on the connection.")
-        if effect != "approval_required" and key is None:
+        from .connectors.gateway_config import ConfigConnection, PROPOSE
+        config = self.upstreams[route.conn.id]
+        review = (upstream_arguments.get("_oauth_review")
+                  if route.tool.upstream == PROPOSE and isinstance(config, ConfigConnection) else None)
+        if effect != "approval_required" and key is None and review is None:
             return await self._run(route, upstream_arguments, done, "ok")
 
         from . import mail_preview
@@ -585,9 +595,9 @@ class Gateway:
                 return _error("Too many queued operations. Check existing keys before starting more.")
             dispatcher.notify()
             done("queued", "submission", request_id=job)
-            return dispatcher.submission(ctx, job, key_value, background=background)
+            return dispatcher.submission(ctx, job, key_value or job, background=background)
 
-        request = self._approval_request(client, route, final_arguments)
+        request = self._approval_request(client, route, final_arguments, review=review)
         if isinstance(self.approver, PasskeyApprover):
             previewed = route.tool.upstream in mail_preview.TOOLS.get(bundled_kind(route.conn) or "", ())
             preview = (lambda: self._mail_preview(who, route, final_arguments, upstream_arguments)) if previewed else None
@@ -598,6 +608,8 @@ class Gateway:
         else:
             decision = await self.approver.authorize(request)
         approval = decision.approval_id
+        if review is not None and approval:
+            config.provisioning.link_submission(upstream_arguments, approval)
         if not decision.approved:
             done("deny", f"approval:{decision.reason}", approval=approval)
             if approval and isinstance(self.approver, PasskeyApprover):
@@ -736,7 +748,7 @@ def build_app(gateway: Gateway) -> Starlette:
     passkeys = isinstance(gateway.approver, PasskeyApprover)
     store = gateway.approver if passkeys else RequestStore(
         cfg.audit.path.with_suffix(".requests.sqlite"), gateway.audit, cfg.audit.retention_days)
-    dispatcher = ApprovalDispatcher(runtime, store)
+    dispatcher = ApprovalDispatcher(runtime, store, admin=admin)
 
     async def list_tools(ctx, params):
         async with runtime.lease() as current:

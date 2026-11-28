@@ -209,7 +209,7 @@ class RequestStore:
         with self._db(write=False) as db:
             row = db.execute(
                 "SELECT r.status, r.client, r.outcome, r.created, r.expires, r.decided, r.used, r.approvers,"
-                " d.revision, d.client_token_sha256, t.link_accepted, t.finished"
+                " r.connection, r.upstream_tool, d.revision, d.client_token_sha256, t.link_accepted, t.finished"
                 " FROM requests r JOIN dispatch d ON r.id=d.id LEFT JOIN task_state t ON r.id=t.id WHERE r.id=?",
                 (request_id,)).fetchone()
             if not row:
