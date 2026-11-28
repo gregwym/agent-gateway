@@ -60,6 +60,7 @@ const messages = {
   invalid_configuration_connector: ['The gateway manages its built-in configuration connector.', '网关自动管理内置的网关配置连接器。'],
   oauth_client_exists: ['This name is already used by an OAuth client. Choose a different name.', '该名称已被 OAuth 客户端使用，请选择另一个名称。'],
   oauth_client_limit: ['The gateway has reached its limit for saved OAuth clients.', '网关已达 OAuth 客户端数量上限。'],
+  oauth_client_submission_required: ['Ask the Agent that prepared this client to submit its staged version.', '请原申请 Agent 提交已投递的 OAuth 客户端版本。'],
   invalid_oauth_client_name: ['Enter a display name of 1 to 80 characters.', '请输入 1 到 80 个字符的显示名称。'],
   oauth_client_unavailable: ['The selected OAuth client is unavailable. Refresh and choose a saved client.', '所选 OAuth 客户端不可用，请刷新后选择已登记的客户端。'],
   invalid_proposal: ['Check the provisioning request. Its settings are invalid.', '请核对接入申请，设置不合法。'],
