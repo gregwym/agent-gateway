@@ -182,12 +182,11 @@ class AdminController:
                     raise Refused("rename_requires_host", 409)
             refs = {c.oauth_ref for c in gateway.cfg.connections if c.oauth_ref}
             newly_active = refs - self.oauth.persisted
+            invalidated = self.provisioning.invalidate_rename(state, *renaming[:2]) if renaming else []
             try:
                 if oauth_refs:
                     for old_ref, (new_ref, new_id) in oauth_refs.items():
                         self.oauth.records[new_ref] = copy.deepcopy(self.oauth.get(old_ref)) | {"system_client": new_id}
-                if renaming:
-                    self.provisioning.invalidate_rename(*renaming[:2])
                 self.oauth.activate(refs)
                 if renaming and renaming[0] == "members":
                     admin_rename.save_member_rename(self.store, self.auth.approver, state, *renaming[1:],
@@ -201,6 +200,10 @@ class AdminController:
                 for ref, _ in (oauth_refs or {}).values():
                     self.oauth.records.pop(ref, None)
                 raise
+            for row in invalidated:
+                self.provisioning.finish_intake(row)
+                gateway.audit.write("configuration_proposal_rejected", principal=self.auth.owner,
+                                    detail=row["id"], reason="configuration_changed")
             try:
                 self.oauth.prune(refs)
             except Exception:

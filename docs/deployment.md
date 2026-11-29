@@ -243,11 +243,11 @@ URL 只接受 https。请求从 Gateway 容器出站，主机需要能访问该�
 
 **给开着通知或已有邮件状态的连接改名**：安排停机维护，同步接收方使用的连接名称。用当前网关版本先预检，去掉
 `--write` 只列出命中的宿主配置和状态目录数。按预检准备同目录下的新 YAML，仅修改命中旧名的字段。
-停掉网关和受影响的连接器，保存当前 YAML、状态目录和工作流设置。维护进程使用网关的运行用户。
-对这次改名所需目录使用可写挂载，从维护进程运行：
+停掉网关和受影响的连接器，保存当前 YAML、状态目录和工作流设置。
+在 `deploy/` 下用 Compose 的 `admin` 服务运行维护命令。该服务沿用网关的运行用户，并以可写方式挂载配置和状态目录。
 
 ```sh
-agw admin -c /config/gateway.yaml rename connection OLD NEW --updated-config /config/updated.yaml --write
+docker compose run --rm --no-build admin admin -c /config/gateway.yaml rename connection OLD NEW --updated-config /config/updated.yaml --write
 ```
 
 命中宿主 YAML 才需要 `--updated-config`。维护命令移动该连接的状态目录，保留游标、待发事件 ID 和已发送邮件副本，
