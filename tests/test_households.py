@@ -38,7 +38,9 @@ async def test_legacy_migration_preserves_every_effect_and_token_without_startup
     assert cfg.admin.state.read_bytes() == before
     assert store.state['revision'] == 7 and store.state['schema'] == 2
     assert 'display_names' not in store.state
-    assert migrated.name_of('person_a') == 'Greg 林'
+    assert next(m for m in store.state['config']['members'] if m['id'] == 'person_a') == {
+        'id': 'person_a', 'household': 'household',
+    }
     assert {m.household for m in migrated.members} == {'household'}
     assert [(c.id, c.subject, c.token_sha256) for c in migrated.clients] == [(c.id, c.subject, c.token_sha256) for c in cfg.clients]
     old_policy, new_policy = Policy(cfg), Policy(migrated)
@@ -47,17 +49,14 @@ async def test_legacy_migration_preserves_every_effect_and_token_without_startup
             assert cfg.approvers_of(conn) == migrated.approvers_of(conn)
             for tool in conn.tools:
                 assert old_policy.effect(c.subject, tool.name, c.id) == new_policy.effect(c.subject, tool.name, c.id)
-    store.rename('person_a', 'Greg')
+    store.save(store.candidate())
     restarted = ManagedStore(gateway)
-    assert restarted.name_of('person_a') == 'Greg'
     assert restarted.state == store.state
     assert 'display_names' not in json.loads(disk.get('state'))
     # A host file can also start directly in the household format, with no web overrides.
     modern_base = migrated.model_copy(update={'admin': migrated.admin.model_copy(update={'state': tmp_path / 'modern.enc'})})
     fresh = ManagedStore(Gateway(modern_base, Lock.load(cfg.lock_file), resolve_secrets(cfg), Audit(None)))
-    assert fresh.name_of('person_a') == 'Greg 林'
-    fresh.rename('person_a', 'Greg from YAML')
-    assert fresh.effective(fresh.candidate())[0].name_of('person_a') == 'Greg from YAML'
+    assert fresh.effective(fresh.candidate())[0].principals == migrated.principals
 
 
 async def test_agents_in_one_household_never_inherit_each_others_grants(tmp_path):
@@ -91,12 +90,10 @@ async def test_agents_in_one_household_never_inherit_each_others_grants(tmp_path
         assert (await rpc(origin, tokens['one'])).status_code == 401
         recreated = await change(http, 'clients/create', id='one', household='household')
         assert {t['name'] for t in (await rpc(origin, recreated.json()['token'])).json()['result']['tools']} == {'gateway_call_tool'}
-        # A real name can contain spaces/Unicode; IDs never appear as another name.
-        response = await change(http, 'members/add', name='Alex 林', household='household')
+        response = await change(http, 'members/add', id='alex', household='household')
         assert response.status_code == 200
-        member = next(m for m in (await state(http))['members'] if m['name'] == 'Alex 林')
-        assert member['household'] == 'household' and member['id'].startswith('member_')
-        assert (await change(http, 'members/rename', id=member['id'], name='person_a')).status_code == 400
+        member = next(m for m in (await state(http))['members'] if m['id'] == 'alex')
+        assert member['household'] == 'household'
         assert (await change(http, 'members/add', name='Fake shared', shared=True)).json()['error'] == 'shared_identity_removed'
 
 

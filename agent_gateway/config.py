@@ -118,7 +118,9 @@ class ClientCfg(_Model):
         return self.principal or self.household or ""
 
 
-def validate_name(value: str) -> str:
+def validate_name(value: str | None) -> str | None:
+    if value is None:
+        return None
     if (not isinstance(value, str) or not 1 <= len(value.strip()) <= 80 or
             any(unicodedata.category(c) in ("Cc", "Cs") or unicodedata.bidirectional(c) in
                 ("LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI") for c in value)):
@@ -128,13 +130,13 @@ def validate_name(value: str) -> str:
 
 class HouseholdCfg(_Model):
     id: str = Field(pattern=NAME)
-    name: str
+    name: str | None = None  # Only read on legacy inputs.
     _name = field_validator("name", mode="before")(validate_name)
 
 
 class MemberCfg(_Model):
-    id: str = Field(pattern=NAME)  # immutable credential/ownership key, not a second name
-    name: str
+    id: str = Field(pattern=NAME)
+    name: str | None = None  # Only read on legacy inputs.
     household: str
     _name = field_validator("name", mode="before")(validate_name)
 
@@ -403,8 +405,6 @@ class Config(_Model):
         if homes:
             _unique("household", [h.id for h in self.households])
             _unique("member", [m.id for m in self.members])
-            _unique("member name", [m.name.casefold() for m in self.members])
-            _unique("household name", [h.name.casefold() for h in self.households])
             if homes & {m.id for m in self.members} or known != homes | {m.id for m in self.members} or set(self.shared) != homes:
                 raise ValueError("identity keys must match members and households")
             if any(m.household not in homes for m in self.members):
@@ -509,9 +509,6 @@ class Config(_Model):
         if any(h.id == owner for h in self.households):
             return owner
         return next((m.household for m in self.members if m.id == owner), None)
-
-    def name_of(self, identity: str) -> str:
-        return next((item.name for item in [*self.members, *self.households] if item.id == identity), identity)
 
 
 def _matches(pattern: str, value: str) -> bool:

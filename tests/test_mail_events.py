@@ -650,7 +650,7 @@ async def test_webhook_configuration_requires_confirmation_and_reloads_both_mail
         config["connections"].append(mail_connection("imap-a", "person_a", account, "imap-password", "i"))
         path = await prepare(tmp_path / "gateway", config, secrets={**BASE_SECRETS, **SECRETS, "imap-password": PASSWORD})
         operation = "settings/mail-webhooks"
-        first = {"id": "", "label": "Mail", "url": first_url, "event_type": "mail.new", "secret": signing_key,
+        first = {"id": "", "new_id": "primary", "url": first_url, "event_type": "mail.new", "secret": signing_key,
                  "connections": ["gmail-a", "imap-a"], "take_over": False}
         async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, path):
             assert (await http.post("/admin/api/" + operation, json=first)).status_code == 401
@@ -667,10 +667,16 @@ async def test_webhook_configuration_requires_confirmation_and_reloads_both_mail
             reply = await change(http, operation, **first)
             assert reply.status_code == 200, reply.text
             first["id"] = reply.json()["id"]
+            store = gw.app.state.admin.store
+            legacy = store.candidate()
+            legacy["mail_webhooks"][first["id"]]["label"] = "Legacy webhook label"
+            store.save(legacy)
+            target, = (await state(http))["mail_webhooks"]["targets"]
+            assert target["id"] == first["id"] and "label" not in target
             runtime = gw.app.state.runtime
             first_targets = runtime.gateway.upstreams["gmail-a"].extra_env["AGW_MAIL_EVENTS_TARGETS"]
             assert runtime.gateway.upstreams["gmail-a"].extra_env.keys() == {"AGW_MAIL_EVENTS_TARGETS", "AGW_MAIL_EVENTS_MAILBOX"}
-            reply = await change(http, operation, **{**first, "id": "", "label": "Backup", "url": second_url,
+            reply = await change(http, operation, **{**first, "id": "", "new_id": "backup", "url": second_url,
                                                        "connections": ["gmail-a"], "take_over": False})
             assert reply.status_code == 200, reply.text
             assert len(json.loads(runtime.gateway.upstreams["gmail-a"].extra_env["AGW_MAIL_EVENTS_TARGETS"])) == 2
@@ -683,6 +689,7 @@ async def test_webhook_configuration_requires_confirmation_and_reloads_both_mail
             first.update(url=first_url + "-changed", secret="replacement-key")
             reply = await change(http, operation, **first)
             assert reply.status_code == 200, reply.text
+            assert store.state["mail_webhooks"][first["id"]]["label"] == "Legacy webhook label"
             after = json.loads(runtime.gateway.upstreams["gmail-a"].extra_env["AGW_MAIL_EVENTS_TARGETS"])
             assert {key: target for key, target in before.items() if target["url"] == second_url} == {
                 key: target for key, target in after.items() if target["url"] == second_url}
@@ -725,14 +732,21 @@ async def test_browser_saves_one_webhook_for_two_mailboxes(tmp_path):
                     await page.get_by_role("link", name="Settings", exact=True).click()
                     await page.get_by_role("button", name="Add OpenBot webhook").click()
                     dialog = page.get_by_role("dialog", name="Add OpenBot webhook")
-                    await dialog.get_by_label("Name", exact=True).fill("Inbox workflow")
+                    await dialog.get_by_label("Name", exact=True).fill("inbox-workflow")
                     await dialog.get_by_label("Webhook URL").fill("https://signal.openbot.run/v1/webhooks/test")
                     await dialog.get_by_label("Signing key").fill("browser-test-signing-key")
                     await dialog.get_by_role("checkbox", name="gmail-a").check()
                     await dialog.get_by_role("checkbox", name="imap-a").check()
                     await dialog.get_by_role("button", name="Save webhook").click()
-                    await playwright.expect(page.get_by_text("Inbox workflow · gmail-a, imap-a")).to_be_visible()
+                    await playwright.expect(page.get_by_text("inbox-workflow · gmail-a, imap-a", exact=True)).to_be_visible()
+                    await page.get_by_role("button", name="Edit", exact=True).click()
+                    edit = page.get_by_role("dialog", name="Edit OpenBot webhook")
+                    await edit.get_by_label("Name", exact=True).fill("mail-workflow")
+                    await edit.get_by_role("button", name="Save webhook").click()
+                    saved_summary = "mail-workflow · gmail-a, imap-a"
+                    await playwright.expect(page.get_by_text(saved_summary, exact=True)).to_be_visible()
                     await page.reload()
+                    await playwright.expect(page.get_by_text(saved_summary, exact=True)).to_be_visible()
                     await page.get_by_role("button", name="Edit", exact=True).click()
                     dialog = page.get_by_role("dialog", name="Edit OpenBot webhook")
                     await playwright.expect(dialog.get_by_label("Signing key")).to_have_value("")
@@ -758,12 +772,29 @@ async def test_a_connection_with_events_is_renamed_only_after_gateway_yaml(tmp_p
         assert gw.app.state.runtime.gateway.upstreams["gmail-a"].extra_env["AGW_MAIL_EVENTS_MAILBOX"] == "gmail-a"
 
 
-async def test_a_connection_renamed_after_gateway_yaml_starts_from_the_rename(tmp_path, google, receiver):
+async def rename_stopped_mail_connection(path, old, new):
+    config = yaml.safe_load(path.read_text())
+    for row in config["connections"]:
+        if row["id"] == old:
+            row["id"] = new
+    for row in config["policy"] + config["mail_events"]:
+        if row["connection"] == old:
+            row["connection"] = new
+    updated = path.with_name("updated.yaml")
+    updated.write_text(yaml.safe_dump(config))
+    command = [sys.executable, "-m", "agent_gateway.cli", "admin", "-c", str(path), "rename",
+               "connection", old, new, "--updated-config", str(updated)]
+    report = json.loads((await anyio.run_process(command)).stdout)
+    assert report["state_directories"] == 1
+    assert {"connections", "mail_events"} <= set(report["host_fields"])
+    await anyio.run_process([*command, "--write"])
+
+
+async def test_stopped_gmail_rename_keeps_pending_notifications_and_cursor(tmp_path, google, receiver):
     refresh = "1//refresh-token-a"
     google.add_account(refresh, CLIENT_ID, CLIENT_SECRET)
     port = free_port()
-    # gateway.yaml already names the new id (and the gateway was restarted), so the old connection is not watching.
-    raw_config = web_config(port, google, receiver.url, connection="gmail-b")
+    raw_config = web_config(port, google, receiver.url)
     path = await prepare(tmp_path / "gateway", raw_config, secrets={**BASE_SECRETS, **SECRETS})
     connectors = load_config(path).audit.path.parent / "connectors"
     (connectors / "gmail-a").mkdir(parents=True)
@@ -771,18 +802,23 @@ async def test_a_connection_renamed_after_gateway_yaml_starts_from_the_rename(tm
     old = {"account": "mailbox@example.test", "cursor": {"history_id": "1000"}, "checked_at": time.time() - 60, "outbox": [pending]}
     (connectors / "gmail-a" / "mail-events.json").write_text(json.dumps(old))
     new = connectors / "gmail-b" / "mail-events.json"
-    async with web_gateway(tmp_path / "gateway", path=path, port=port) as (gw, http, origin, path):
-        await setup(http, origin, path)
-        google.add_message(refresh, "18c0ea", raw("arrives between the restart and the rename"))
-        renamed = await change(http, "connections/rename", id="gmail-a", name="gmail-b")
-        assert renamed.status_code == 200, renamed.text
+    await rename_stopped_mail_connection(path, "gmail-a", "gmail-b")
+    assert not (connectors / "gmail-a").exists()
+    moved = json.loads(new.read_text())
+    assert moved["cursor"] == old["cursor"]
+    assert moved["outbox"][0]["id"] == pending["id"]
+    assert moved["outbox"][0]["data"]["mailbox"] == "gmail-b"
+    google.add_message(refresh, "18c0ea", raw("arrives before restarting"))
+    async with web_gateway(tmp_path / "gateway", path=path, port=port):
         with anyio.fail_after(20):
-            while not new.exists():
+            while len(receiver.events) < 2:
                 await anyio.sleep(0.1)
-    # Nothing moves with the name: the new id starts from the rename, as newly enabled events do (docs/design.md 7.8).
+    assert [event["data"] for event in receiver.events] == [
+        {"mailbox": "gmail-b", "message_ids": ["18c0e9"]},
+        {"mailbox": "gmail-b", "message_ids": ["18c0ea"]},
+    ]
     assert json.loads(new.read_text())["cursor"] == {"history_id": "1001"}
-    assert json.loads(new.read_text())["outbox"] == [] and receiver.attempts == []
-    assert json.loads((connectors / "gmail-a" / "mail-events.json").read_text()) == old
+    assert json.loads(new.read_text())["outbox"] == []
 
 
 def test_another_mailbox_under_the_same_connection_starts_from_now(tmp_path, google, receiver):
@@ -811,7 +847,7 @@ def test_another_mailbox_under_the_same_connection_starts_from_now(tmp_path, goo
     assert [event["data"] for event in receiver.events] == [{"mailbox": "gmail-a", "message_ids": ["18c0f4"]}]
 
 
-async def test_an_imap_connection_renamed_after_gateway_yaml_starts_from_the_rename(tmp_path, receiver):
+async def test_stopped_imap_rename_keeps_the_cursor(tmp_path, receiver):
     with mail_account(tmp_path / "imap", USER, PASSWORD) as account:
         port = free_port()
         raw_config = approval_config(origin=f"http://localhost:{port}")
@@ -824,30 +860,29 @@ async def test_an_imap_connection_renamed_after_gateway_yaml_starts_from_the_ren
             "secret_env": {"IMAP_PASSWORD": "mail_a"}, "timeout_seconds": 20,
             "tools": [{"upstream": "list_mailboxes", "name": "a_mail_list_mailboxes"}],
         })
-        # gateway.yaml already names the new id (the gateway was restarted): the old connection is not watching.
-        raw_config["mail_events"] = [{"connection": "icloud-b", "url": receiver.url, "type": "person.mail.new", "secret": "signing"}]
+        raw_config["mail_events"] = [{"connection": "icloud-a", "url": receiver.url, "type": "person.mail.new", "secret": "signing"}]
         path = await prepare(tmp_path / "gw", raw_config, secrets={**BASE_SECRETS, "mail_a": PASSWORD, "signing": SIGNING_SECRET})
+        baseline = append(account, "before rename")
         with IMAPClient("127.0.0.1", account.plain_port, ssl=False) as client:
             client.login(USER, PASSWORD)
             validity = int(client.select_folder("INBOX", readonly=True)[b"UIDVALIDITY"])
         connectors = load_config(path).audit.path.parent / "connectors"
         (connectors / "icloud-a").mkdir(parents=True)
-        old = {"account": f"{USER}@localhost:{account.front.port}", "cursor": {"uidvalidity": validity, "last_uid": 104},
+        old = {"account": f"{USER}@localhost:{account.front.port}", "cursor": {"uidvalidity": validity, "last_uid": baseline},
                "checked_at": time.time() - 60, "outbox": []}
         (connectors / "icloud-a" / "mail-events.json").write_text(json.dumps(old))
         new = connectors / "icloud-b" / "mail-events.json"
-        async with web_gateway(tmp_path / "gw", path=path, port=port) as (gw, http, origin, path):
-            await setup(http, origin, path)
-            uid = append(account, "arrives between the restart and the rename")
-            renamed = await change(http, "connections/rename", id="icloud-a", name="icloud-b")
-            assert renamed.status_code == 200, renamed.text
+        await rename_stopped_mail_connection(path, "icloud-a", "icloud-b")
+        assert json.loads(new.read_text()) == old
+        assert not (connectors / "icloud-a").exists()
+        uid = append(account, "arrives before restarting")
+        async with web_gateway(tmp_path / "gw", path=path, port=port):
             with anyio.fail_after(20):
-                while not new.exists():
+                while not receiver.events:
                     await anyio.sleep(0.1)
-        # As for Gmail: the new id starts from the rename (docs/design.md 7.8).
         assert json.loads(new.read_text())["cursor"] == {"uidvalidity": validity, "last_uid": uid}
-        assert json.loads(new.read_text())["outbox"] == [] and receiver.attempts == []
-        assert json.loads((connectors / "icloud-a" / "mail-events.json").read_text()) == old
+        assert json.loads(new.read_text())["outbox"] == []
+        assert receiver.events[0]["data"]["mailbox"] == "icloud-b"
 
 
 def test_another_imap_mailbox_under_the_same_connection_starts_from_now(tmp_path, monkeypatch, receiver):

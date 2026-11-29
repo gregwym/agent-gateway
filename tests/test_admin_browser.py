@@ -49,7 +49,7 @@ async def test_browser_setup_members_agents_connector_review_permissions_and_log
                 await page.get_by_role('link', name=t('Members','群组成员'), exact=True).click()
                 assert page.url == origin + '/admin/members'
                 await playwright.expect(page.get_by_role('heading', name=t('Group members', '群组成员'), exact=True)).to_be_visible()
-                await playwright.expect(page.get_by_role('button', name=t('Rename group', '修改群组名称'), exact=True)).to_be_visible()
+                await playwright.expect(page.get_by_role('heading', name='household', exact=True)).to_be_visible()
                 await page.get_by_role('button', name=t('Add member','添加成员'), exact=True).click()
                 await page.get_by_label(t('Name','名字'), exact=True).fill('alex')
                 await page.get_by_role('button', name=t('Add','添加'), exact=True).click()

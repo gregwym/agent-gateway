@@ -14,16 +14,16 @@ import anyio
 from starlette.responses import HTMLResponse, RedirectResponse
 from starlette.routing import Route
 
-from . import __version__, audit_history, mail_webhooks, registry
+from . import __version__, admin_rename, audit_history, mail_webhooks, registry
 from .admin_auth import AdminAuth, COOKIE
 from .admin_web_login import WebsiteLogin
 from .admin_config import (
-    CATALOG, CONNECTION_ACCESS, CONNECTOR_NAME, ManagedStore, catalog_additions, connection_access,
-    extend_catalog_tools, kind_of, mailbox_metadata, make_connection, member_name, settings_of, tool_access,
+    CATALOG, CONNECTION_ACCESS, ManagedStore, catalog_additions, connection_access,
+    extend_catalog_tools, kind_of, mailbox_metadata, make_connection, settings_of, tool_access,
 )
 from .auth import StaticTokenVerifier, hash_token, new_token
 from .catalog_sync import bundled_kind
-from .config import NAME, ToolCfg, WebOperationRule, is_mail_send, valid_mailbox_paths, validate_name
+from .config import NAME, ToolCfg, WebOperationRule, is_mail_send, valid_mailbox_paths
 from .discovery import BY_NAME as DISCOVERY_TOOLS
 from .lock import Lock, definition_of, digest_of
 from .passkey import Refused, _json, _static, _PAGE_HEADERS
@@ -55,9 +55,11 @@ def needs_admin_confirmation(operation, body):
         return body.get("access") != "none" or "approver" in body or "mailbox_paths" in body
     # OAuth callbacks can only save drafts started by an authorized, session-bound request.
     return operation in {
-        "members/enroll", "passkeys/remove", "clients/create", "clients/rotate", "tools/restrict",
+        "members/enroll", "members/rename", "households/rename", "passkeys/remove",
+        "clients/create", "clients/rotate", "tools/restrict",
         "connections/preview", "connections/save", "connections/apply", "oauth/start", "oauth/mcp/start",
-        "settings/gmail-oauth", "oauth-clients/save", "proposals/reject", "web-login/start", "web-login/terminate",
+        "settings/gmail-oauth", "oauth-clients/save", "oauth-clients/rename", "proposals/reject",
+        "web-login/start", "web-login/terminate",
         "settings/mail-webhooks",
         "web-catalog/publisher", "web-catalog/origins",
     }
@@ -68,7 +70,8 @@ class AdminController:
         self.runtime = runtime
         self.store = ManagedStore(runtime.gateway)
         self.auth = AdminAuth(runtime.gateway.cfg, runtime.gateway.approver)
-        self.auth.approver.name_of = self.store.name_of
+        admin_rename.recover_passkey_rename(self.store, self.auth.approver)
+        self.auth.approver.user_handle = self._user_handle
         self.mutex = anyio.Lock()
         self.drafts = {}
         self.tests = {}
@@ -87,6 +90,10 @@ class AdminController:
         runtime.gateway = self._gateway(self.store.state)
         if not self.auth.initialized():
             self.auth.setup_link()
+
+    def _user_handle(self, credential):
+        return self.store.state.get("passkey_user_handles", {}).get(
+            bytes(credential["id"]).hex(), credential["principal"]).encode("utf-8")
 
     def _gateway(self, state):
         from .server import Gateway
@@ -148,14 +155,11 @@ class AdminController:
         if type(body.get("revision")) is not int or body["revision"] != self.store.state["revision"]:
             raise Refused("configuration_changed", 409)
 
-    async def _commit(self, state, action):
-        # Member and household renames leave the revision unchanged. Keep
-        # their latest names when publishing a draft.
-        for kind in ("members", "households"):
-            names = {m["id"]: m["name"] for m in self.store.state["config"][kind]}
-            for member in state["config"][kind]:
-                member["name"] = names.get(member["id"], member["name"])
+    async def _commit(self, state, action, *, renaming=None, oauth_refs=None):
         state["languages"] = self.store.state.get("languages", {}).copy()
+        if renaming and renaming[0] == "members" and renaming[1] in state["languages"]:
+            _, old, new = renaming
+            state["languages"][new] = state["languages"].pop(old)
         state["revision"] = self.store.state["revision"] + 1
         state, catalog_updates = self.store.reconcile(state)
         gateway = self._gateway(state)
@@ -167,16 +171,39 @@ class AdminController:
                                    route.problem, "invalid_tool_configuration"), 400)
 
         def persist():
+            if action == "connections/rename":
+                from .server import connector_state_dir
+                directory = connector_state_dir(self.runtime.gateway.cfg, renaming[1])
+                # An unused IMAP connection already has an empty Sent folder.
+                # Check after draining MCP calls that could have queued a copy.
+                if directory.is_symlink() or any(
+                    entry.is_symlink() or entry.is_file() for entry in directory.rglob("*")
+                ):
+                    raise Refused("rename_requires_host", 409)
             refs = {c.oauth_ref for c in gateway.cfg.connections if c.oauth_ref}
             newly_active = refs - self.oauth.persisted
+            invalidated = self.provisioning.invalidate_rename(state, *renaming[:2]) if renaming else []
             try:
+                if oauth_refs:
+                    for old_ref, (new_ref, new_id) in oauth_refs.items():
+                        self.oauth.records[new_ref] = copy.deepcopy(self.oauth.get(old_ref)) | {"system_client": new_id}
                 self.oauth.activate(refs)
-                self.store.save(state)
+                if renaming and renaming[0] == "members":
+                    admin_rename.save_member_rename(self.store, self.auth.approver, state, *renaming[1:],
+                                                    administrator=renaming[1] == self.auth.owner)
+                else:
+                    self.store.save(state)
             except Exception:
                 for ref in newly_active & self.oauth.persisted:
                     self.oauth.file.delete(ref)
                     self.oauth.persisted.remove(ref)
+                for ref, _ in (oauth_refs or {}).values():
+                    self.oauth.records.pop(ref, None)
                 raise
+            for row in invalidated:
+                self.provisioning.finish_intake(row)
+                gateway.audit.write("configuration_proposal_rejected", principal=self.auth.owner,
+                                    detail=row["id"], reason="configuration_changed")
             try:
                 self.oauth.prune(refs)
             except Exception:
@@ -186,8 +213,11 @@ class AdminController:
             self.store.catalog_updates = catalog_updates
             # Revision-bound approvals are unusable immediately after publication,
             # including a crash between the atomic state write and this cleanup.
-            with self.auth.approver._db() as db:
-                db.execute("UPDATE requests SET status='cancelled', outcome='configuration_changed', arguments=NULL, preview=NULL WHERE status IN ('pending','approved','queued')")
+            try:
+                with self.auth.approver._db() as db:
+                    db.execute("UPDATE requests SET status='cancelled', outcome='configuration_changed', arguments=NULL, preview=NULL WHERE status IN ('pending','approved','queued')")
+            except Exception:
+                gateway.audit.write("approval_cleanup_failed", reason="storage_unavailable")
 
         try:
             await self.runtime.replace(gateway, persist)
@@ -203,11 +233,6 @@ class AdminController:
         from .admin_oauth import gmail_compatible_client, saved_gmail_client
         gw = self.runtime.gateway
         keys = self.auth.approver.passkeys()
-        oauth_names = self.store.state.get("oauth_client_names", {})
-        oauth_clients = self.oauth.list_clients()
-        for client in oauth_clients:
-            if client["id"] in oauth_names:
-                client["name"] = oauth_names[client["id"]]
         plugins = connector_plugins(self.store.base.admin.plugins_dir)
         connections = []
         for conn in gw.cfg.connections:
@@ -237,15 +262,15 @@ class AdminController:
                                 "test": self.tests.get(conn.id)})
         return {"version": __version__, "revision": self.store.state["revision"], "owner": self.auth.owner,
                 "mcp_url": gw.cfg.approvals.origin + "/mcp",
-                "households": [{"id": h.id, "name": self.store.name_of(h.id)} for h in gw.cfg.households],
-                "members": [{"id": m.id, "name": self.store.name_of(m.id), "household": m.household,
+                "households": [{"id": h.id} for h in gw.cfg.households],
+                "members": [{"id": m.id, "household": m.household,
                              "passkeys": sum(k["principal"] == m.id for k in keys)} for m in gw.cfg.members],
                 "clients": [{"id": c.id, "household": c.household, "fingerprint": c.token_sha256[:12],
                              "tool_count": sum(gw.policy.effect(c.subject, t.name, c.id) != "deny"
                                                for conn in gw.cfg.connections for t in conn.tools)} for c in gw.cfg.clients],
                 "connections": connections, "passkeys": keys,
                 "language": self.store.state.get("languages", {}).get(self.auth.owner, "auto"),
-                "oauth_clients": oauth_clients,
+                "oauth_clients": self.oauth.list_clients(),
                 "mail_webhooks": mail_webhooks.view(self.store.state, gw.cfg),
                 "config_proposals": [self.provisioning.view(row, admin=True) for row in self.provisioning.rows()],
                 "gmail_oauth": {"default": self.store.state.get("gmail_oauth_client"),
@@ -587,6 +612,10 @@ class AdminController:
             if key["principal"] == self.auth.owner and sum(k["principal"] == self.auth.owner for k in keys) <= 1:
                 raise Refused("last_admin_passkey", 409)
             self.auth.approver.forget_passkey(key_id)
+            if key_id in self.store.state.get("passkey_user_handles", {}):
+                state = copy.deepcopy(self.store.state)
+                del state["passkey_user_handles"][key_id]
+                self.store.save(state)
             return {"ok": True}
         if operation == "proposals/reject":
             self._revision(body)
@@ -663,21 +692,31 @@ class AdminController:
             self.oauth.remember({"client": details})
             return {**result, "id": identifier}
         if operation == "oauth-clients/rename":
-            identifier = body.get("id")
-            if not isinstance(identifier, str) or identifier not in self.oauth.clients():
+            old, new = body.get("id"), body.get("name")
+            if (set(body) != {"revision", "id", "name"} or not isinstance(old, str)
+                    or not isinstance(new, str) or not re.fullmatch(NAME, new)):
+                raise Refused("oauth_client_settings_invalid", 400)
+            state = self.store.candidate()
+            clients = state.get("oauth_clients", {})
+            if old not in clients:
                 raise Refused("not_found", 404)
-            if set(body) != {"revision", "id", "name"}:
-                raise Refused("invalid_argument", 400)
-            try:
-                name = validate_name(body["name"])
-            except ValueError:
-                raise Refused("invalid_oauth_client_name", 400) from None
-            state = copy.deepcopy(self.store.state)
-            state.setdefault("oauth_client_names", {})[identifier] = name
-            self.store.save(state)
-            self.runtime.gateway.audit.write("admin_updated", principal=self.auth.owner, detail=operation,
-                                             revision=state["revision"])
-            return {"revision": state["revision"]}
+            if old == new:
+                return {"revision": state["revision"], "id": old}
+            if new in clients:
+                raise Refused("oauth_client_exists", 409)
+            clients[new] = clients.pop(old)
+            if state.get("gmail_oauth_client") == old:
+                state["gmail_oauth_client"] = new
+            state.get("oauth_client_names", {}).pop(old, None)
+            refs = {}
+            for conn in state["config"]["connections"]:
+                ref = conn.get("oauth_ref")
+                if ref and self.oauth.get(ref).get("system_client") == old:
+                    if ref not in refs:
+                        refs[ref] = (secrets.token_hex(32), new)
+                    conn["oauth_ref"] = refs[ref][0]
+            result = await self._commit(state, operation, renaming=("oauth_clients", old, new), oauth_refs=refs)
+            return {**result, "id": new}
         if operation == "settings/gmail-oauth":
             from .admin_oauth import saved_gmail_client, store_gmail_client
             state = self.store.candidate()
@@ -716,16 +755,19 @@ class AdminController:
             self.tests.pop(conn.id, None)
             self.runtime.gateway.audit.write("admin_oauth_revoked", connection=conn.id, principal=self.auth.owner, reason=result)
             return {"local_revoked": True, "provider": result}
-        if operation in ("members/rename", "households/rename"):
-            kind = "members" if operation == "members/rename" else "households"
-            if not any(m["id"] == body.get("id") for m in self.store.state["config"][kind]):
-                raise Refused("unknown_member" if kind == "members" else "unknown_household", 400)
-            self.store.rename(body.get("id"), body.get("name"))
-            self.runtime.gateway.audit.write("admin_updated", principal=self.auth.owner, detail=operation,
-                                             revision=self.store.state["revision"])
-            return {"revision": self.store.state["revision"]}
         state = self.store.candidate()
         raw = state["config"]
+        if operation in ("members/rename", "households/rename"):
+            if set(body) != {"revision", "id", "name"}:
+                raise Refused("invalid_argument", 400)
+            section = operation.split("/", 1)[0]
+            old, new = body["id"], body["name"]
+            if not admin_rename.identity(raw, section, old, new):
+                return {"revision": state["revision"], "id": old}
+            if old == self.auth.owner or any(c.socket and c.owner == old for c in self.runtime.gateway.cfg.connections):
+                raise Refused("rename_requires_host", 409)
+            result = await self._commit(state, operation, renaming=(section, old, new))
+            return {**result, "id": new}
         if operation in {"connections/save", "connections/preview", "connections/rename", "connections/remove"}:
             existing = next((c for c in self.runtime.gateway.cfg.connections if c.id == body.get("id")), None)
             if body.get("kind") == "gateway_config" or (existing and kind_of(existing) == "gateway_config"):
@@ -733,11 +775,10 @@ class AdminController:
         if operation == "members/add":
             if body.get("shared") is True:
                 raise Refused("shared_identity_removed", 400)
-            name = member_name(body.get("name", body.get("id")))
-            identity = body.get("id", "member_" + secrets.token_hex(8))
+            identity = body.get("id", body.get("name"))
             if not isinstance(identity, str) or not re.fullmatch(NAME, identity):
-                raise Refused("invalid_argument", 400)
-            if identity in raw["principals"] or any(m["name"].casefold() == name.casefold() for m in raw["members"]):
+                raise Refused("invalid_member_name", 400)
+            if identity in raw["principals"]:
                 raise Refused("duplicate_member", 400)
             home = body.get("household", raw["households"][0]["id"])
             if home not in raw["shared"]:
@@ -745,7 +786,7 @@ class AdminController:
             if len(raw["members"]) >= 50:
                 raise Refused("member_limit", 400)
             raw["principals"].append(identity)
-            raw["members"].append({"id": identity, "name": name, "household": home})
+            raw["members"].append({"id": identity, "household": home})
             return {**await self._commit(state, operation), "id": identity}
         if operation == "members/remove":
             name = body.get("id")
@@ -758,6 +799,9 @@ class AdminController:
             raw["principals"].remove(name)
             raw["members"] = [m for m in raw["members"] if m["id"] != name]
             with self.auth.approver._db() as db:
+                handles = state.get("passkey_user_handles", {})
+                for credential in self.auth.approver._credentials(db, [name]):
+                    handles.pop(bytes(credential["id"]).hex(), None)
                 db.execute("DELETE FROM credentials WHERE principal=?", (name,))
                 db.execute("DELETE FROM enrollments WHERE principal=?", (name,))
             # Delete credentials before publishing the removal, so even a failed
@@ -819,34 +863,13 @@ class AdminController:
             return result
         if operation == "connections/rename":
             name, renamed = body.get("id"), body.get("name")
-            conn = next((c for c in raw["connections"] if c["id"] == name), None)
-            if conn is None:
-                raise Refused("not_found", 404)
-            if renamed == name:
+            if not admin_rename.connection(self.store, state, name, renamed):
                 return {"revision": self.store.state["revision"], "id": name}
-            if not isinstance(renamed, str) or not re.fullmatch(CONNECTOR_NAME, renamed):
-                raise Refused("invalid_connector_name", 400)
-            if any(c["id"] == renamed for c in raw["connections"]):
-                raise Refused("duplicate_connector", 409)
             if any(event.connection == name for event in self.store.base.mail_events):
-                # gateway.yaml names it for new-mail events and the web cannot change that file (docs/deployment.md 5.4).
                 raise Refused("mail_events_rename_first", 409)
-            if any(name in target["bindings"] for target in state.get("mail_webhooks", {}).values()):
-                raise Refused("mail_webhook_disable_first", 409)
-            _, lock, _ = self.store.effective(state)
-            conn["id"] = renamed
-            for rule in raw["policy"]:
-                if rule["connection"] == name:
-                    rule["connection"] = renamed
-            state["locks"][renamed] = copy.deepcopy(lock.entries.get(name, {}))
-            state["locks"].pop(name, None)
-            catalogs = state.get("website_catalogs", {})
-            if name in catalogs:
-                catalogs[renamed] = catalogs.pop(name)
-            metadata = state.get("bundled_catalog", {})
-            if name in metadata:
-                metadata[renamed] = metadata.pop(name)
-            result = await self._commit(state, operation)
+            if any(renamed in target["bindings"] for target in state.get("mail_webhooks", {}).values()):
+                raise Refused("rename_requires_host", 409)
+            result = await self._commit(state, operation, renaming=("connections", name, renamed))
             return {**result, "id": renamed}
         if operation in ("connections/save", "connections/preview", "connections/review-tools"):
             cfg, _, values = self.store.effective(state)
@@ -904,7 +927,7 @@ class AdminController:
                 if draft["staged_version"]:
                     self.provisioning.staged(row, draft["staged_version"])
                 draft = copy.deepcopy(draft)
-                for section in ("oauth_clients", "oauth_client_names", "provisioning_receipts"):
+                for section in ("oauth_clients", "provisioning_receipts"):
                     if section in self.store.state:
                         draft["state"][section] = copy.deepcopy(self.store.state[section])
                 if draft.get("remote"):

@@ -276,3 +276,17 @@ async def test_legacy_gmail_client_joins_system_pool_without_reauthorizing(tmp_p
         persisted = json.loads(gw.app.state.admin.store.file.get("state"))
         assert persisted["gmail_client"] == previous["gmail_client"]
         assert b"very-secret-client" not in (tmp_path / "admin.enc").read_bytes()
+        duplicate = await change(http, "oauth-clients/save", id="gmail-copy", issuer="https://accounts.google.com",
+                                 **previous["gmail_client"])
+        assert duplicate.status_code == 200
+        renamed = await change(http, "oauth-clients/rename", id="gmail", name="renamed-gmail")
+        assert renamed.status_code == 200
+
+    async with web_gateway(tmp_path, path=path, port=port) as (_, http, origin, _):
+        await login(http, key, origin)
+        view = await state(http)
+        assert view["gmail_oauth"]["default"] == "renamed-gmail"
+        assert {row["id"] for row in view["oauth_clients"]} == {"renamed-gmail", "gmail-copy", "unrelated"}
+        reply = await change(http, "oauth/start", **args, settings={})
+        assert reply.status_code == 200, reply.text
+        assert parse_qs(urlsplit(reply.json()["url"]).query)["client_id"] == ["test-web-client"]

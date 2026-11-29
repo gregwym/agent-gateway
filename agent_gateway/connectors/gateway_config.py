@@ -45,7 +45,7 @@ def definitions():
             "type": "string",
             "description": "Lowercase SHA-256 hex digest of a private upload token. Only for prepared requests that need credentials. Send the digest only.",
         },
-        "owner": ALIAS,
+        "owner": string("Member or group ID.", 48, NAME),
         "header": string("Credential header name for header authentication.", 64),
         "grants": {"type": "array", "maxItems": 20, "items": {
             "type": "object", "additionalProperties": False, "required": ["client", "tool", "access"],
@@ -92,10 +92,11 @@ class Provisioning:
         store.set(key, json.dumps([*rows, row]))
 
     def status(self, row):
-        if row.get("rejected"):
+        state = self.controller.store.state
+        if row.get("rejected") or row["id"] in state.get("provisioning_rejections", {}):
             return "rejected"
         args = row["config"]
-        receipt = self.controller.store.state.get("provisioning_receipts", {}).get(row["id"])
+        receipt = state.get("provisioning_receipts", {}).get(row["id"])
         prepared = args.get("prepared")
         if args["kind"] == "oauth_client":
             saved = self.controller.oauth.clients().get(args["id"])
@@ -459,6 +460,27 @@ class Provisioning:
         self.finish_intake(row)
         self.controller.runtime.gateway.audit.write("configuration_proposal_rejected",
                                                     principal=self.controller.auth.owner, detail=identifier)
+
+    def invalidate_rename(self, state, section, old):
+        # Publish the rejections with the new configuration. Intake cleanup can
+        # then be retried without making a rejected proposal usable again.
+        invalidated = []
+        for row in self.rows():
+            args = row["config"]
+            affected = (
+                section in ("members", "households") and args.get("owner") == old
+                or section == "oauth_clients" and (
+                    args.get("oauth_client") == old or args["kind"] == "oauth_client" and args["id"] == old)
+                or section == "connections" and args["kind"] == "http_mcp" and args["id"] == old
+            )
+            if affected and self.status(row) == "pending":
+                invalidated.append(row)
+        if invalidated or "provisioning_rejections" in state:
+            now = time.time()
+            state["provisioning_rejections"] = {
+                key: expires for key, expires in state.get("provisioning_rejections", {}).items() if expires > now
+            } | {row["id"]: row["expires_at"] for row in invalidated}
+        return invalidated
 
 
 class ConfigConnection:

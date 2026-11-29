@@ -10,10 +10,14 @@ from tempfile import TemporaryDirectory
 
 import anyio
 import pytest
-from helpers import TOKEN_A, agent, base_config, prepare, running_gateway, text_of
+import yaml
+from helpers import TOKEN_A, TOKEN_B, agent, base_config, prepare, running_gateway, text_of
+from passkey_helpers import approval_config
+from service_helpers import free_port
 from test_admin import change, rpc, setup, state, web_gateway
 
-from agent_gateway.config import ConnectionCfg
+from agent_gateway.config import ConnectionCfg, load_config
+from agent_gateway.maintenance_rename import host_config
 from agent_gateway.plugins import IMAGE_PLUGINS_ENV, MANIFEST_ENV, Plugin, connector_plugins
 from agent_gateway.upstream import open_client
 
@@ -112,6 +116,38 @@ async def test_sidecar_connector_gets_only_its_connection_environment(socket_dir
     assert "DEMO_API_KEY=sidecar-test-key" in dump and "DEMO_ACCOUNT=person_a" in dump
     # The minimal environment of a stdio connector, taken from the sidecar and nothing more.
     assert "HOME=/sidecar-home" in dump and "SIDECAR_PRIVATE" not in dump
+
+
+async def test_stopped_member_rename_moves_only_the_affected_sidecar_state(tmp_path, socket_dir):
+    socket = socket_dir / "control.sock"
+    port = free_port()
+    raw = approval_config(origin=f"http://localhost:{port}")
+    raw["admin"] = {"owner": "person_a", "state": "admin.enc"}
+    connection = next(row for row in raw["connections"] if row["id"] == "notes-b")
+    connection["socket"] = str(socket)
+    with running_sidecar(socket):
+        path = await prepare(tmp_path, raw)
+    root = tmp_path / "sidecar-state"
+    original = root / "notes.person_b.person_b"
+    untouched = root / "notes.person_a.person_a"
+    original.mkdir(parents=True)
+    untouched.mkdir()
+    (original / "sample").write_text("preserve existing sidecar state")
+    updated = path.with_name("updated.yaml")
+    expected = host_config(load_config(path), "members", "person_b", "renamed-member")
+    updated.write_text(yaml.safe_dump(expected.model_dump(mode="json")))
+    command = [sys.executable, "-m", "agent_gateway.cli", "admin", "-c", str(path), "rename",
+               "member", "person_b", "renamed-member", "--updated-config", str(updated), "--sidecar-dir", str(root)]
+    preview = json.loads((await anyio.run_process(command)).stdout)
+    assert preview["state_directories"] == 1 and original.exists()
+    await anyio.run_process([*command, "--write"])
+    assert not original.exists() and untouched.exists()
+    assert (root / "notes.person_b.renamed-member" / "sample").read_text() == "preserve existing sidecar state"
+    with running_sidecar(socket):
+        async with web_gateway(tmp_path, path=path, port=port) as (_, _, origin, _):
+            async with agent(origin + "/mcp", TOKEN_B) as client:
+                result = await client.call_tool("b_whoami", {})
+                assert not result.is_error and "renamed-member" in text_of(result)
 
 
 async def test_sidecar_log_leaves_out_a_connector_line_it_cannot_parse(tmp_path, socket_dir):

@@ -11,7 +11,7 @@ import sys
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .config import Config, ConnectionCfg, allocate_tool_name, is_mail_send, validate_name
+from .config import Config, ConnectionCfg, allocate_tool_name, is_mail_send
 from .connectors.amazon_orders_session import AMAZON_ORDERS, ORDERS_SESSION_SECRET, import_amazon_orders_session
 from .credentials import EncryptedFileStore
 from .gmail_scopes import ORGANIZE_TOOLS, SCOPES, tool_enabled
@@ -68,11 +68,13 @@ CATALOG = {
 }
 
 
-def member_name(value):
-    try:
-        return validate_name(value)
-    except ValueError:
-        raise Refused("invalid_member_name", 400) from None
+def managed_config(cfg):
+    raw = cfg.model_dump(mode="json")
+    for section in ("members", "households"):
+        for row in raw[section]:
+            if row["name"] is None:
+                del row["name"]
+    return {key: raw[key] for key in SECTIONS}
 
 
 class ManagedStore:
@@ -87,7 +89,8 @@ class ManagedStore:
         # Fail closed on a malformed/corrupt state file, including tool locks.
         self.effective(self.state)
         self.state, self.catalog_updates = self.reconcile(self.upgrade(self.state))
-        if self.state.get("gmail_client"):
+        if (self.state.get("gmail_client")
+                and self.state.get("gmail_oauth_client") not in self.state.get("oauth_clients", {})):
             from .admin_oauth import store_gmail_client
             store_gmail_client(self.state, self.state["gmail_client"])
 
@@ -105,7 +108,7 @@ class ManagedStore:
             cfg = cfg.model_copy(update={"connections": [*cfg.connections, conn]})
         cfg, lock, metadata, reports = sync_catalog(cfg, lock, state.get("bundled_catalog", {}))
         result = copy.deepcopy(state)
-        result["config"] = {key: cfg.model_dump(mode="json")[key] for key in SECTIONS}
+        result["config"] = managed_config(cfg)
         for conn_id, report in reports.items():
             if report["automatic"]:
                 result["locks"][conn_id] = lock.entries.get(conn_id, {})
@@ -121,7 +124,7 @@ class ManagedStore:
         cfg, _, _ = self.effective(state)
         if cfg.households:
             result = copy.deepcopy(state)
-            result.update(schema=2, config={key: cfg.model_dump(mode="json")[key] for key in SECTIONS})
+            result.update(schema=2, config=managed_config(cfg))
             result.pop("display_names", None)
             return result
         if len(cfg.shared) > 1:
@@ -129,16 +132,15 @@ class ManagedStore:
         from .policy import Policy
         policy = Policy(cfg)
         result = copy.deepcopy(state)
-        raw = {key: cfg.model_dump(mode="json")[key] for key in SECTIONS}
+        raw = managed_config(cfg)
         home = cfg.shared[0] if cfg.shared else "household"
         suffix = 0
         while home in cfg.principals and home not in cfg.shared:
             suffix += 1
             home = f"home_{suffix}"
-        names = result.pop("display_names", {})
-        raw["households"] = [{"id": home, "name": names.get(home, "Home")}]
-        raw["members"] = [{"id": p, "name": names.get(p, p), "household": home}
-                          for p in cfg.principals if p not in cfg.shared]
+        result.pop("display_names", None)
+        raw["households"] = [{"id": home}]
+        raw["members"] = [{"id": p, "household": home} for p in cfg.principals if p not in cfg.shared]
         raw["principals"] = [m["id"] for m in raw["members"]] + [home]
         raw["shared"] = [home]
         for client in raw["clients"]:
@@ -150,7 +152,7 @@ class ManagedStore:
                          if (effect := policy.effect(c.subject, tool.name, c.id, operation=operation)) != "deny"]
         result.update(schema=2, config=raw)
         normalized, _, _ = self.effective(result)
-        result["config"] = {key: normalized.model_dump(mode="json")[key] for key in SECTIONS}
+        result["config"] = managed_config(normalized)
         return result
 
     def effective(self, state):
@@ -159,12 +161,6 @@ class ManagedStore:
             raise ValueError("managed state contains host-only settings")
         raw.update(state["config"])
         cfg = Config.model_validate(raw)
-        names = state.get("display_names", {})  # read-only upgrade input from releases before 0.3
-        if not isinstance(names, dict) or set(names) - set(cfg.principals):
-            raise ValueError("names must belong to existing members")
-        for value in names.values():
-            if member_name(value) != value:
-                raise ValueError("names must be trimmed")
         entries = copy.deepcopy(self.base_lock.entries)
         for connection, definitions in state["locks"].items():
             for entry in definitions.values():
@@ -180,28 +176,12 @@ class ManagedStore:
     def candidate(self):
         state = copy.deepcopy(self.state)
         cfg, _, _ = self.effective(state)
-        state["config"] = {key: cfg.model_dump(mode="json")[key] for key in SECTIONS}
+        state["config"] = managed_config(cfg)
         return state
 
     def save(self, state):
         self.file.set("state", json.dumps(state, ensure_ascii=False))
         self.state = state
-
-    def name_of(self, principal):
-        raw = self.state["config"]
-        return next((m["name"] for key in ("members", "households") for m in raw.get(key, []) if m["id"] == principal), principal)
-
-    def rename(self, principal, value):
-        cfg, _, _ = self.effective(self.state)
-        if principal not in cfg.principals:
-            raise Refused("unknown_member", 400)
-        state = copy.deepcopy(self.state)
-        name = member_name(value)
-        kind = "members" if principal not in cfg.shared else "households"
-        if any(m["id"] != principal and m["name"].casefold() == name.casefold() for m in state["config"][kind]):
-            raise Refused("duplicate_member" if kind == "members" else "duplicate_household", 400)
-        next(m for m in state["config"][kind] if m["id"] == principal)["name"] = name
-        self.save(state)
 
 
 def kind_of(conn):

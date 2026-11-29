@@ -153,7 +153,7 @@ class AdminAuth:
                 state, [AttestedCredentialData(bytes(r["data"])) for r in keys], parsed)
             key = next(r for r in keys if bytes(r["id"]) == used.credential_id)
             handle = parsed.response.user_handle
-            if handle is not None and bytes(handle) != self.owner.encode():
+            if handle is not None and bytes(handle) != self.approver.user_handle(key):
                 raise ValueError()
             counter = parsed.response.authenticator_data.counter
             if (key["counter"] or counter) and counter <= key["counter"]:
