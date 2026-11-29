@@ -45,7 +45,7 @@ def definitions():
             "type": "string",
             "description": "Lowercase SHA-256 hex digest of a private upload token. Only for prepared requests that need credentials. Send the digest only.",
         },
-        "owner": ALIAS,
+        "owner": string("Member or group ID.", 48, NAME),
         "header": string("Credential header name for header authentication.", 64),
         "grants": {"type": "array", "maxItems": 20, "items": {
             "type": "object", "additionalProperties": False, "required": ["client", "tool", "access"],
@@ -459,6 +459,18 @@ class Provisioning:
         self.finish_intake(row)
         self.controller.runtime.gateway.audit.write("configuration_proposal_rejected",
                                                     principal=self.controller.auth.owner, detail=identifier)
+
+    def invalidate_rename(self, section, old):
+        for row in self.rows():
+            args = row["config"]
+            affected = (
+                section in ("members", "households") and args.get("owner") == old
+                or section == "oauth_clients" and (
+                    args.get("oauth_client") == old or args["kind"] == "oauth_client" and args["id"] == old)
+                or section == "connections" and args["kind"] == "http_mcp" and args["id"] == old
+            )
+            if affected and self.status(row) == "pending":
+                self.reject(row["id"])
 
 
 class ConfigConnection:

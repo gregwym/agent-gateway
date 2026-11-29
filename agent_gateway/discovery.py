@@ -141,7 +141,6 @@ def search_connections(gateway, who, args):
     items = []
     for name, routes in sorted(grouped.items()):
         conn = routes[0].conn
-        owner = gateway.cfg.name_of(conn.owner)
         mailbox = mailbox_metadata(conn)
         origins = connection_origins(conn) if kind_of(conn) == "web" else []
         origin = origins[0] if origins else None
@@ -149,10 +148,10 @@ def search_connections(gateway, who, args):
             client = next(c for c in gateway.cfg.clients if c.id == who.client_id)
             if not gateway.website_catalogs or not gateway.website_catalogs.connection(gateway, client, conn.id, args["tool"]):
                 continue
-        if not matches(args.get("query", ""), name, conn.service, owner, *origins, mailbox.get("email", ""),
+        if not matches(args.get("query", ""), name, conn.service, conn.owner, *origins, mailbox.get("email", ""),
                        mailbox.get("sender_email", ""), *mailbox.get("aliases", ())):
             continue
-        item = {"connection": name, "service": conn.service, "owner": owner,
+        item = {"connection": name, "service": conn.service, "owner": conn.owner,
                 "tool_count": len({shared_name(r) for r in routes}), **mailbox}
         if origin:
             item["origin"] = origin

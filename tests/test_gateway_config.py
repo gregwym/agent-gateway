@@ -431,16 +431,43 @@ async def test_prepared_oauth_uses_staged_credentials_and_applies_exact_agent_gr
         assert await discover(TOKEN_A) == []
         used = await invoke(read_tool, "prepared-call", {}, connection=args["id"])
         assert "result" in used and "simulated result" in used["result"]["content"][0]["text"], used
-        rename_revision = (await state(http))["revision"]
-        assert (await change(http, "oauth-clients/rename", id=client_args["id"], name="Renamed OAuth")).status_code == 200
-        renamed = await state(http)
-        assert renamed["revision"] == rename_revision
-        assert next(client for client in renamed["oauth_clients"] if client["id"] == client_args["id"])["name"] == "Renamed OAuth"
-        assert next(row for row in renamed["connections"] if row["id"] == args["id"])["settings"]["oauth_client"] == client_args["id"]
-        still_used = await invoke(read_tool, "prepared-call-after-name", {}, connection=args["id"])
+        stored = gw.app.state.admin.store
+        legacy = stored.candidate()
+        legacy["oauth_client_names"] = {client_args["id"]: "Legacy alias"}
+        stored.save(legacy)
+        public = await state(http)
+        assert "name" not in next(client for client in public["oauth_clients"] if client["id"] == client_args["id"])
+        assert next(row for row in public["connections"] if row["id"] == args["id"])["settings"]["oauth_client"] == client_args["id"]
+        still_used = await invoke(read_tool, "prepared-call-with-legacy-alias", {}, connection=args["id"])
         assert "simulated result" in still_used["result"]["content"][0]["text"]
         denied = await invoke(read_tool, "prepared-denied", {}, connection=args["id"], token=TOKEN_A)
         assert denied["error"]["message"] == "Unknown tool"
+        renamed_id = "renamed-client"
+        current_vault = gw.app.state.admin.oauth
+        current_config = gw.app.state.runtime.gateway.cfg
+        original_ref = current_config.connection(args["id"]).oauth_ref
+        old_tokens = current_vault.records[original_ref]["tokens"].copy()
+        with monkeypatch.context() as patch:
+            def refuse_publication(_):
+                raise OSError("test configuration publication failure")
+            patch.setattr(stored, "save", refuse_publication)
+            refused = await change(http, "oauth-clients/rename", id=client_args["id"], name=renamed_id)
+        assert refused.status_code == 500
+        assert gw.app.state.runtime.gateway.cfg.connection(args["id"]).oauth_ref == original_ref
+        assert current_vault.file.names() == [original_ref]
+        changed = await change(http, "oauth-clients/rename", id=client_args["id"], name=renamed_id)
+        assert changed.status_code == 200 and changed.json()["id"] == renamed_id
+        state_after_rename = await state(http)
+        assert any(row["id"] == renamed_id for row in state_after_rename["oauth_clients"])
+        assert all(row["id"] != client_args["id"] for row in state_after_rename["oauth_clients"])
+        new_ref = gw.app.state.runtime.gateway.cfg.connection(args["id"]).oauth_ref
+        assert current_vault.records[new_ref]["system_client"] == renamed_id
+        assert current_vault.records[new_ref]["tokens"] == old_tokens
+        assert original_ref not in current_vault.file.names()
+        current_vault.records[new_ref]["expires"] = 0
+        used_after_rename = await invoke(read_tool, "after-client-rename", {}, connection=args["id"])
+        assert "simulated result" in used_after_rename["result"]["content"][0]["text"]
+        assert current_vault.records[new_ref]["tokens"]["refresh_token"] != old_tokens["refresh_token"]
         await propose("legacy-pending", {"kind": "http_mcp", "id": "legacy-pending",
                                          "url": URL, "auth": "none", "prepared": False})
         if use_digest:

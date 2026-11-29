@@ -49,12 +49,13 @@ async def test_connection_failure_stays_on_card_and_other_errors_stay_on_page(tm
         await playwright.expect(details.locator('.operation-error')).to_contain_text('HTTP 502')
         await details.get_by_role('button', name=t('Close', '关闭'), exact=True).click()
         assert 'private-upstream-debug' not in await page.locator('body').inner_text()
-        # Name save errors are visible in the open dialog and include a traceable ID.
-        await page.locator('.profile-name').click()
+        await page.get_by_role('link', name=t('Members', '群组成员'), exact=True).click()
+        await page.get_by_role('button', name=t('Add member', '添加成员'), exact=True).click()
+        await page.get_by_label(t('Name', '名字'), exact=True).fill('synthetic-member')
         async def disk_full(route):
             await route.fulfill(status=500, json={'error': 'storage_full', 'incident': 'abcdef012345'})
-        await page.route('**/admin/api/members/rename', disk_full)
-        await page.get_by_role('button', name=t('Save name', '保存名称'), exact=True).click()
+        await page.route('**/admin/api/members/add', disk_full)
+        await page.get_by_role('button', name=t('Add', '添加'), exact=True).click()
         error = page.get_by_role('dialog').get_by_role('alert')
         await playwright.expect(error).to_contain_text(t('disk is full', '磁盘已满'))
         await playwright.expect(error).to_contain_text('abcdef012345')

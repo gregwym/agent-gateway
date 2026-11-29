@@ -162,10 +162,8 @@ def make_approver(cfg: Config, audit: Audit) -> Approver:
         return DenyAllApprover()
     from .passkey import PasskeyApprover  # imported only when used, so the core does not need WebAuthn
 
-    approver = PasskeyApprover(cfg.approvals, audit, retention_days=cfg.audit.retention_days,
-                               protected_key_file=cfg.secrets.key_file if cfg.admin else None)
-    approver.name_of = cfg.name_of
-    return approver
+    return PasskeyApprover(cfg.approvals, audit, retention_days=cfg.audit.retention_days,
+                           protected_key_file=cfg.secrets.key_file if cfg.admin else None)
 
 
 MAIL_EVENT_KINDS = ("gmail", "imap")  # bundled connectors that can report new mail (docs/design.md 7.8)

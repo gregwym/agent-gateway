@@ -61,7 +61,6 @@ const messages = {
   oauth_client_exists: ['This name is already used by an OAuth client. Choose a different name.', '该名称已被 OAuth 客户端使用，请选择另一个名称。'],
   oauth_client_limit: ['The gateway has reached its limit for saved OAuth clients.', '网关已达 OAuth 客户端数量上限。'],
   oauth_client_submission_required: ['Ask the Agent that prepared this client to submit its staged version.', '请原申请 Agent 提交已投递的 OAuth 客户端版本。'],
-  invalid_oauth_client_name: ['Enter a display name of 1 to 80 characters.', '请输入 1 到 80 个字符的显示名称。'],
   oauth_client_unavailable: ['The selected OAuth client is unavailable. Refresh and choose a saved client.', '所选 OAuth 客户端不可用，请刷新后选择已登记的客户端。'],
   invalid_proposal: ['Check the provisioning request. Its settings are invalid.', '请核对接入申请，设置不合法。'],
   oauth_metadata_missing: ["The server did not publish usable OAuth metadata. Check its MCP and authorization-server configuration.", "服务器没有提供有效的 OAuth 元数据，请检查 MCP 及授权服务器配置。"],
@@ -120,8 +119,10 @@ const messages = {
   request_too_large: ['The submitted form is too large. Reduce the argument restrictions or pasted content.', '提交的表单过大，请减少参数限制或粘贴内容。'],
   not_found: ['This member, token, connector, or tool no longer exists. Refresh the page.', '此成员、Token、连接器或工具已不存在，请刷新页面。'],
   unknown_member: ['The selected member no longer exists. Refresh and select an existing member.', '选择的成员不存在，请刷新并选择现有成员。'],
-  invalid_member_name: ['Enter a name of 1–80 characters without control characters.', '名字需为 1–80 个字符，不能包含控制字符。'],
+  invalid_member_name: ['Use 1–48 lowercase letters, digits, hyphens or underscores. Start with a letter.', '使用 1–48 个小写字母、数字、连字符或下划线，以字母开头。'],
   duplicate_member: ['This member name already exists. Choose a different name.', '已有成员使用这个名字，请使用不同名字。'],
+  duplicate_identity: ['A member or group already uses this name.', '该名称已被成员或群组使用。'],
+  rename_requires_host: ['This name is used by the host or a connector with saved state. Rename it during host maintenance.', '宿主配置或有已保存状态的连接器使用此名称，请在停机维护时改名。'],
   duplicate_household: ['This group name already exists.', '此群组名称已存在。'],
   unknown_household: ['This group no longer exists. Refresh and select a group.', '此群组已不存在，请刷新并重新选择。'],
   unknown_agent: ['Select an existing Agent before assigning tool permissions.', '请先选择现有 Agent，再配置工具权限。'],
@@ -198,10 +199,10 @@ const messages = {
   invalid_configuration: ['Check the values and account-sharing permission.', '请检查输入值和跨账号授权选项。'],
   invalid_connector_name: ['Connector names must start with a lowercase letter and use up to 32 lowercase letters, numbers, underscores, or hyphens.', '连接器名称须以小写字母开头，最多 32 个小写字母、数字、下划线或连字符。'],
   duplicate_connector: ['This connector name already exists. Choose another name.', '此连接器名称已存在，请使用其他名称。'],
-  mail_events_rename_first: ['This connector sends new-mail events. First put the new name under mail_events in gateway.yaml and restart the gateway, then rename it here.', '此连接器在发送新邮件通知。请先在 gateway.yaml 的 mail_events 里改成新名称并重启网关，再在这里改名。'],
-  mail_webhook_disable_first: ['Remove this mailbox from its new-mail webhooks before renaming it.', '请先在新邮件通知里解除这个邮箱的绑定，再改名。'],
-  mail_webhook_invalid: ['Enter a name, a valid OpenBot webhook URL and event type, and select a mailbox for a new webhook.', '请填写名称、有效的 OpenBot webhook 地址和事件类型。新增时至少选一个邮箱。'],
+  mail_events_rename_first: ['This connector sends new-mail events configured by the host. Rename it during host maintenance.', '此连接器的邮件通知由宿主配置，请在停机维护时一起改名。'],
+  mail_webhook_invalid: ['Enter a valid OpenBot webhook URL and event type, and select a mailbox for a new webhook.', '请填写有效的 OpenBot webhook 地址和事件类型。新增时至少选一个邮箱。'],
   mail_webhook_duplicate: ['This webhook URL is already configured.', '这个 webhook 地址已经配置。'],
+  mail_webhook_name_exists: ['A webhook already uses this name.', '该名称已被其他 webhook 使用。'],
   mail_webhook_limit: ['A mailbox can notify up to eight webhooks.', '每个邮箱最多可通知八个 webhook。'],
   mail_webhook_secret_required: ['Enter a signing key for a new webhook URL.', '请为新的 webhook 地址输入签名密钥。'],
   mail_webhook_takeover_required: ['Confirm that web settings should replace the selected host-managed notifications.', '请确认由网页接管选中的主机通知配置。'],
@@ -493,19 +494,24 @@ async function mutate(path, data) {
   return result;
 }
 async function refresh() { state = await api('state'); render(); }
-function nameOf(id) { return [...state.members, ...state.households].find(member => member.id === id)?.name || id; }
-function identityLabel(id) { return nameOf(id); }
-function householdOptions() { return state.households.map(h => [h.id, h.name]); }
-function renameMember(member, kind = 'members') {
-  const box = modal(tr('Edit name', '修改名称'));
-  const name = field(box, tr('Name', '名字'), 'name', member.name,
-    'text', tr('Your permissions and existing passkeys stay the same.', '修改名称不会改变权限和现有通行密钥。'));
-  name.maxLength = 80; name.required = true;
+function householdOptions() { return state.households.map(h => [h.id, h.id]); }
+function identityNameField(parent, value = '') {
+  const name = field(parent, tr('Name', '名字'), 'id', value, 'text', tr(...messages.invalid_member_name));
+  name.required = true;
+  name.maxLength = 48;
+  name.pattern = '[a-z][a-z0-9_\\-]{0,47}';
+  return name;
+}
+function renameRecord(operation, title, id) {
+  const box = modal(title);
+  const name = identityNameField(box, id);
   button(box, tr('Save name', '保存名称'), async () => {
     if (!name.reportValidity()) return;
-    await mutate(kind + '/rename', {id: member.id, name: name.value}); box.close();
-    notify(tr('Name updated.', '名字已更新。'));
+    await mutate(operation, {id, name: name.value});
+    box.close();
   }, 'primary');
+  name.focus();
+  name.select();
 }
 function render() {
   zh = prefersChinese(state.language);
@@ -514,7 +520,7 @@ function render() {
   const tab = Object.keys(tabUrls).find(key => tabUrls[key] === location.pathname) || 'overview';
   version.textContent = 'v' + state.version; version.hidden = false;
   app.replaceChildren(); const identity = document.getElementById('identity'); identity.replaceChildren();
-  button(identity, nameOf(state.owner), () => renameMember(state.members.find(m => m.id === state.owner)), 'profile-name');
+  el(identity, 'span', state.owner, 'profile-name');
   button(identity, tr('Sign out', '退出'), async () => { await api('auth/logout', {}); csrf = ''; state = null; dialogs.replaceChildren(); await welcome(true); });
   const nav = el(app, 'nav'); nav.setAttribute('aria-label', tr('Administration', '管理导航'));
   const tabs = [['overview', tr('Overview', '总览')], ['members', tr('Members', '群组成员')], ['agents', tr('Agents', 'Agent 接入')], ['connections', tr('Connectors', '连接器')], ['permissions', tr('Permissions', '权限')], ['audit', tr('Audit history', '审计历史')], ['settings', tr('Settings', '设置')]];
@@ -642,41 +648,43 @@ function overview() {
 async function showMemberPasskeyLink(id, beforeShowing = () => {}) {
   const result = await api('members/enroll', {id});
   beforeShowing();
-  secretResult(tr('Passkey link for ', '通行密钥注册链接：') + nameOf(id), result.url, true);
+  secretResult(tr('Passkey link for ', '通行密钥注册链接：') + id, result.url, true);
 }
 function members() {
   const head = el(app, 'div', undefined, 'row between'); el(head, 'h1', tr('Group members', '群组成员'));
   for (const household of state.households) {
-    const card = el(app, 'section', undefined, 'card'); el(card, 'h2', household.name);
-    button(card, tr('Rename group', '修改群组名称'), () => renameMember(household, 'households'));
+    const card = el(app, 'section', undefined, 'card'); el(card, 'h2', household.id);
+    button(card, tr('Rename group', '修改群组名称'), () =>
+      renameRecord('households/rename', tr('Rename group', '修改群组名称'), household.id));
   }
   button(head, tr('Add member', '添加成员'), () => {
-    const box = modal(tr('Add member', '添加成员')); const name = field(box, tr('Name', '名字'), 'member_name');
-    name.required = true; name.maxLength = 80;
+    const box = modal(tr('Add member', '添加成员'));
+    const name = identityNameField(box);
     const household = select(box, tr('Group', '所属群组'), 'household', householdOptions());
     button(box, tr('Add', '添加'), async () => {
       if (!name.reportValidity()) return;
-      const result = await mutate('members/add', {name: name.value, household: household.value});
+      const result = await mutate('members/add', {id: name.value, household: household.value});
       box.close();
-      const next = modal(tr('Member added: ', '已添加成员：') + nameOf(result.id));
+      const next = modal(tr('Member added: ', '已添加成员：') + result.id);
       el(next, 'p', tr('Send a registration link so they can add a passkey on their own device.', '把注册链接发给成员，他们即可在自己的设备上添加通行密钥。'), 'muted');
       button(next, tr('Create passkey link', '生成通行密钥链接'), () => showMemberPasskeyLink(result.id, () => next.close()), 'primary');
     }, 'primary');
   }, 'primary');
   const grid = el(app, 'div', undefined, 'grid');
   for (const member of state.members) {
-    const card = el(grid, 'div', undefined, 'card'); el(card, 'h2', nameOf(member.id));
+    const card = el(grid, 'div', undefined, 'card'); el(card, 'h2', member.id);
     el(card, 'span', member.id === state.owner ? tr('Administrator', '管理员') : tr('Member', '成员'), 'badge');
-    el(card, 'p', nameOf(member.household), 'muted');
+    el(card, 'p', member.household, 'muted');
     el(card, 'p', tr(`${member.passkeys} passkey(s) registered`, `已注册 ${member.passkeys} 个通行密钥`), 'muted');
     const actions = el(card, 'div', undefined, 'actions');
-    button(actions, tr('Edit name', '修改名称'), () => renameMember(member));
+    if (member.id !== state.owner) button(actions, tr('Rename member', '修改成员名称'), () =>
+      renameRecord('members/rename', tr('Rename member', '修改成员名称'), member.id));
     button(actions, tr('Get passkey link', '获取通行密钥链接'), () => showMemberPasskeyLink(member.id));
-    if (member.id !== state.owner) button(actions, tr('Remove', '移除'), () => confirmAction(tr('Remove member?', '移除此成员？'), identityLabel(member.id), async () => mutate('members/remove', {id: member.id})), 'danger');
+    if (member.id !== state.owner) button(actions, tr('Remove', '移除'), () => confirmAction(tr('Remove member?', '移除此成员？'), member.id, async () => mutate('members/remove', {id: member.id})), 'danger');
   }
   const card = el(app, 'section', undefined, 'card'); el(card, 'h2', tr('Registered passkeys', '已注册的通行密钥'));
   for (const key of state.passkeys) {
-    const row = el(card, 'div', undefined, 'row between'); el(row, 'span', identityLabel(key.principal) + ' · ' + key.id.slice(0, 12) + ' · ' + new Date(key.created * 1000).toLocaleDateString());
+    const row = el(card, 'div', undefined, 'row between'); el(row, 'span', key.principal + ' · ' + key.id.slice(0, 12) + ' · ' + new Date(key.created * 1000).toLocaleDateString());
     button(row, tr('Revoke passkey', '撤销通行密钥'), () => confirmAction(tr('Revoke this passkey?', '撤销此通行密钥？'), tr('Sessions using it will also stop working.', '使用此通行密钥建立的管理会话也会失效。'), async () => { await api('passkeys/remove', {id: key.id}); await refresh(); }), 'danger');
   }
 }
@@ -708,7 +716,7 @@ function agents() {
   for (const client of state.clients) {
     const row = el(body, 'tr'); const agent = el(row, 'td'); el(agent, 'div', client.id);
     button(agent, tr('Rename', '改名'), () => renameAgent(client));
-    const access = el(row, 'td'); el(access, 'div', nameOf(client.household));
+    const access = el(row, 'td'); el(access, 'div', client.household);
     el(access, 'p', client.tool_count ? tr(`${client.tool_count} tool(s) granted`, `已授权 ${client.tool_count} 个工具`) : tr('No tools granted. Tool search will return no available tools.', '尚未授权工具，工具搜索将不会返回可用工具。'), 'muted');
     button(access, tr('Configure permissions', '配置权限'), () => { subject = client.id; navigate('permissions'); });
     const actions = el(el(row, 'td'), 'div', undefined, 'actions');
@@ -798,11 +806,11 @@ function serviceLabel(conn) { return state.plugins?.find(p => p.id === conn.sett
 function connectionRowTitle(row, conn, showMailbox = false) {
   const name = el(row, 'th'); name.scope = 'row';
   el(name, 'strong', conn.id);
-  el(name, 'small', [serviceLabel(conn), nameOf(conn.owner)].join(' · '));
+  el(name, 'small', [serviceLabel(conn), conn.owner].join(' · '));
   if (showMailbox && conn.mailbox?.email) el(name, 'small', conn.mailbox.email);
 }
 function connectionSearchText(conn) {
-  return [conn.id, serviceLabel(conn), nameOf(conn.owner), conn.mailbox?.email, ...(conn.mailbox?.aliases || [])].join(' ');
+  return [conn.id, serviceLabel(conn), conn.owner, conn.mailbox?.email, ...(conn.mailbox?.aliases || [])].join(' ');
 }
 function connectionStatus(parent, conn) {
   const remote = ['remote', 'local'].includes(conn.kind), website = conn.kind === 'web', failed = conn.test?.ok === false;
@@ -859,7 +867,7 @@ function connectorDetails(id) {
     if (!conn) { box.close(); return; }
     const remote = ['remote', 'local'].includes(conn.kind);
     content.replaceChildren();
-    el(content, 'p', [serviceLabel(conn), nameOf(conn.owner), conn.mailbox?.email].filter(Boolean).join(' · '), 'muted');
+    el(content, 'p', [serviceLabel(conn), conn.owner, conn.mailbox?.email].filter(Boolean).join(' · '), 'muted');
     if (conn.kind === 'gmail') el(content, 'p', tr('Gmail access: ', 'Gmail 权限：') + gmailAccessLabels()[conn.settings.gmail_access || 'read'], 'muted');
     if (conn.mailbox?.aliases?.length) el(content, 'p', tr('Aliases: ', '邮箱别名：') + conn.mailbox.aliases.join(', '), 'muted');
     connectionStatus(content, conn);
@@ -1110,7 +1118,7 @@ function gmailSettings(parent, existing) {
   settings.gmail_access.addEventListener('change', scopeNote); scopeNote();
 
   const {clients, default: defaultClient} = state.gmail_oauth;
-  const choices = clients.map(id => [id, oauthClientLabel(state.oauth_clients.find(client => client.id === id) || {id})]);
+  const choices = clients.map(id => [id, id]);
   if (existing?.settings.client_id) choices.unshift(['', tr('Keep the current client', '保留当前客户端')]);
   if (choices.length) settings.oauth_client = select(parent, tr('System OAuth client', '系统 OAuth 客户端'), 'oauth_client',
     choices, existing?.settings.client_id ? '' : defaultClient || clients[0]);
@@ -1134,9 +1142,10 @@ function systemSettings() {
   for (const client of state.oauth_clients) {
     const item = el(card, 'div', undefined, 'row between oauth-client-row');
     const summary = el(item, 'div');
-    el(summary, 'p', oauthClientLabel(client) + ' · ' + client.issuer, 'url');
+    el(summary, 'p', client.id + ' · ' + client.issuer, 'url');
     el(summary, 'span', tr('Installed', '已安装'), 'badge');
-    button(item, tr('Rename', '改名'), () => renameOAuthClient(client));
+    button(item, tr('Rename', '改名'), () => renameRecord('oauth-clients/rename',
+      tr('Rename OAuth client', '修改 OAuth 客户端名称'), client.id));
   }
   for (const row of state.config_proposals) {
     if (row.config.kind !== 'oauth_client' || row.status !== 'pending') continue;
@@ -1168,7 +1177,7 @@ function systemSettings() {
   el(notifications, 'h2', tr('New-mail notifications', '新邮件通知'));
   for (const target of webhooks.targets) {
     const row = el(notifications, 'div', undefined, 'actions');
-    el(row, 'span', target.label + ' · ' + (target.connections.join(', ') || tr('Off', '已停用')));
+    el(row, 'span', target.id + ' · ' + (target.connections.join(', ') || tr('Off', '已停用')));
     button(row, tr('Edit', '编辑'), () => mailWebhookDialog(target));
   }
   if (webhooks.mailboxes.length) {
@@ -1176,23 +1185,12 @@ function systemSettings() {
   }
 }
 
-function oauthClientLabel(client) {
-  return client.name && client.name !== client.id ? client.name + ' (' + client.id + ')' : client.id;
-}
-
-function renameOAuthClient(client) {
-  const box = modal(tr('Rename OAuth client', '修改 OAuth 客户端名称'));
-  const name = field(box, tr('Display name', '显示名称'), 'oauth_client_name', client.name || client.id);
-  name.maxLength = 80;
-  button(box, tr('Save name', '保存名称'), async () => {
-    await mutate('oauth-clients/rename', {id: client.id, name: name.value});
-    box.close();
-  }, 'primary');
-}
-
 function mailWebhookDialog(target) {
   const box = modal(target ? tr('Edit OpenBot webhook', '编辑 OpenBot webhook') : tr('Add OpenBot webhook', '添加 OpenBot webhook'));
-  const label = field(box, tr('Name', '名称'), 'webhook_label', target?.label);
+  const name = field(box, tr('Name', '名称'), 'webhook_id', target?.id || '', 'text');
+  name.required = true;
+  name.maxLength = 48;
+  name.pattern = '[a-z0-9][a-z0-9_\\-]{0,47}';
   const url = field(box, tr('Webhook URL', 'Webhook 地址'), 'webhook_url', target?.url, 'url');
   const event = field(box, tr('Event type', '事件类型'), 'webhook_event_type', target?.event_type || 'mail.new');
   const key = field(box, tr('Signing key', '签名密钥'), 'webhook_signing_key', '', 'password', target
@@ -1215,7 +1213,8 @@ function mailWebhookDialog(target) {
   for (const checkbox of checkboxes) checkbox.addEventListener('change', showTakeover);
   showTakeover();
   button(box, tr('Save webhook', '保存 webhook'), async () => {
-    await mutate('settings/mail-webhooks', {id: target?.id || '', label: label.value.trim(), url: url.value.trim(),
+    if (!name.reportValidity()) return;
+    await mutate('settings/mail-webhooks', {id: target?.id || '', new_id: name.value, url: url.value.trim(),
       event_type: event.value.trim(), secret: key.value, connections: selected(), take_over: !takeover.hidden && allow.checked});
     key.value = '';
     box.close();
@@ -1240,11 +1239,10 @@ function preparedProposalDialog(row) {
   const box = modal(tr('Review connector request', '审阅连接器申请'));
   el(box, 'h3', cfg.id);
   el(box, 'p', cfg.url, 'url');
-  el(box, 'p', identityLabel(cfg.owner) + ' · ' + cfg.service + ' · ' + cfg.auth);
+  el(box, 'p', cfg.owner + ' · ' + cfg.service + ' · ' + cfg.auth);
   if (cfg.header) el(box, 'p', tr('Credential header: ', '凭据 Header：') + cfg.header);
   if (cfg.oauth_client) {
-    const client = state.oauth_clients.find(client => client.id === cfg.oauth_client);
-    el(box, 'p', tr('System OAuth client: ', '系统 OAuth 客户端：') + (client ? oauthClientLabel(client) : cfg.oauth_client));
+    el(box, 'p', tr('System OAuth client: ', '系统 OAuth 客户端：') + cfg.oauth_client);
   }
   if (oauth) el(box, 'p', tr('Requested scopes: ', '申请的授权范围：') + (cfg.scope || tr('from the upstream service', '由上游提供')));
   proposedGrants(box, cfg.grants);
@@ -1377,7 +1375,7 @@ function connectorForm(existing, reauthorize = false, proposal) {
   const kind = select(form, tr('Service', '服务'), 'kind', Object.entries(state.catalog).filter(([key]) => key !== 'gateway_config' && (key !== 'local' || existing || state.plugins?.some(p => p.kind !== 'web'))).map(([key, spec]) => [key, spec.label]), existing?.kind || 'remote'); kind.disabled = Boolean(existing || proposal);
   const fixed = el(form, 'div', undefined, 'form-grid');
   const name = connectorNameField(fixed, existing?.id || proposal?.config.id || ''); name.disabled = !!existing; name.readOnly = !!proposal;
-  const owner = select(fixed, tr('Account owner', '账号所有者'), 'owner', [...state.members.map(m => [m.id, m.name]), ...state.households.map(h => [h.id, tr('Group: ', '群组共享：') + h.name])], existing?.owner || state.owner); owner.disabled = !!existing;
+  const owner = select(fixed, tr('Account owner', '账号所有者'), 'owner', [...state.members.map(m => [m.id, m.id]), ...state.households.map(h => [h.id, tr('Group: ', '群组共享：') + h.id])], existing?.owner || state.owner); owner.disabled = !!existing;
   const dynamic = el(form, 'div'); let settings = {}, credentials = {}, mailProvider;
   const labels = {username: tr('Account email / username', '账号邮箱 / 用户名'), host: tr('IMAP server', 'IMAP 服务器'), port: tr('TLS port', 'TLS 端口'),
     smtp_host: tr('SMTP server (blank disables sending)', 'SMTP 服务器（留空关闭发信）'), smtp_port: tr('SMTP port', 'SMTP 端口'),
@@ -1451,7 +1449,7 @@ function connectorForm(existing, reauthorize = false, proposal) {
       credentials.token = field(tokenBox, tr('Token / API key', 'Token / API 密钥'), 'token', '', 'password', existing ? tr('Blank keeps the saved value only when the endpoint is unchanged.', '接口地址未变时，留空保留原值。') : '');
       settings.header = field(headerBox, tr('Credential header', '凭据 Header'), 'header', existing?.settings.header || 'X-API-Key');
       settings.oauth_client = select(oauthBox, tr('System OAuth client', '系统 OAuth 客户端'), 'oauth_client',
-        [['', tr('Automatic or connection-specific', '自动注册或为此连接单独配置')], ...state.oauth_clients.map(c => [c.id, oauthClientLabel(c) + ' · ' + c.issuer])],
+        [['', tr('Automatic or connection-specific', '自动注册或为此连接单独配置')], ...state.oauth_clients.map(c => [c.id, c.id + ' · ' + c.issuer])],
         seed.oauth_client || '');
       settings.scope = field(oauthBox, tr('Scopes (optional, space separated)', 'Scope（可选，用空格分隔）'),
         'scope', seed.scope || '', 'text',
@@ -1850,7 +1848,7 @@ function showWebsiteLogin(flow, connector) {
 }
 function showReview(result, form) {
   const review = modal(tr('Review tool definitions', '审阅工具定义'));
-  el(review, 'p', result.connection + ' · ' + identityLabel(result.owner), 'muted');
+  el(review, 'p', result.connection + ' · ' + result.owner, 'muted');
   if (result.google_account) el(review, 'p', tr('Authorized Google account: ', '已授权的 Google 账号：') + result.google_account, 'hint');
   if (result.proposal_grants?.length) proposedGrants(review, result.proposal_grants);
   else el(review, 'p', tr('Grant Agent access to new tools under Permissions.', '新增工具默认不授权，请在「权限」中配置。'), 'hint');
@@ -1953,7 +1951,7 @@ function accessSummary(parent, conn, client) {
   }
   if (send) el(parent, 'small', tr('Send: ', '发信：') + (mailSendChoices().find(([value]) => value === send)?.[1] || tr('Custom', '自定义')));
   if (conn.tools.some(tool => tool.permissions[client] === 'approval_required')) {
-    const approver = conn.approver === conn.household ? tr('Any group member', '群组内任意成员') : nameOf(conn.approver);
+    const approver = conn.approver === conn.household ? tr('Any group member', '群组内任意成员') : conn.approver;
     el(parent, 'small', tr('Approver: ', '审批人：') + approver);
   }
 }
@@ -2022,7 +2020,7 @@ function permissions() {
   const agentBar = el(app, 'div', undefined, 'agent-select');
   const selected = select(agentBar, tr('Agent', 'Agent'), 'inspect_agent', state.clients.map(c => [c.id, c.id]), subject);
   selected.addEventListener('change', () => { subject = selected.value; render(); });
-  el(agentBar, 'p', tr('Group: ', '所属群组：') + nameOf(agent.household), 'muted');
+  el(agentBar, 'p', tr('Group: ', '所属群组：') + agent.household, 'muted');
   const entries = state.connections.filter(c => c.household === agent.household);
   if (!entries.length) { el(app, 'p', tr('No connectors in this group.', '此群组还没有连接器。'), 'muted'); return; }
   settingsTable(app, 'permissions', title, [tr('Connector', '连接器'), tr('Access', '访问权限'), tr('Actions', '操作')], entries, connectionSearchText, (row, conn) => {
@@ -2040,7 +2038,7 @@ function permissionEditor(id, client) {
     const advancedOpen = content.querySelector('.advanced-permissions')?.open || false;
     content.replaceChildren();
     const card = el(content, 'div'); card.dataset.connection = id;
-    el(card, 'p', [client, tr('Account owner: ', '账号归属：') + nameOf(conn.owner)].join(' · '), 'muted');
+    el(card, 'p', [client, tr('Account owner: ', '账号归属：') + conn.owner].join(' · '), 'muted');
     toolUpdateNotice(card, conn);
     const reads = conn.tools.filter(t => t.access === 'read').length, writes = conn.tools.length - reads;
     const {current, scope, readApprovalRequired, writeApprovalRequired} = accessProfile(conn, client);
@@ -2070,7 +2068,7 @@ function permissionEditor(id, client) {
     const approval = el(card, 'div');
     const members = state.members.filter(m => m.household === conn.household);
     const approver = select(approval, tr('Who can approve?', '由谁审批？'), 'connection_approver',
-      [...members.map(m => [m.id, m.name]), [conn.household, tr('Any group member', '群组内任意成员')]], conn.approver);
+      [...members.map(m => [m.id, m.id]), [conn.household, tr('Any group member', '群组内任意成员')]], conn.approver);
     el(approval, 'small', tr('Applies to all Agents using this connector.', '适用于使用此连接器的所有 Agent。'), 'muted');
     const enrollment = el(approval, 'p', '', 'muted');
     function feedback() {

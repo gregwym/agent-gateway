@@ -13,7 +13,7 @@ async def test_admin_link_is_one_time_and_members_can_approve_without_an_admin_s
     async with web_gateway(tmp_path) as (gw, http, origin, path):
         assert (await http.post("/admin/api/members/enroll", json={"id": "person_b"})).status_code == 401
         await setup(http, origin, path)
-        added = await change(http, "members/add", name="Alex 林", household="household")
+        added = await change(http, "members/add", id="alex", household="household")
         assert added.status_code == 200, added.text
         member = added.json()["id"]
         reply = await http.post("/admin/api/members/enroll", json={"id": member})

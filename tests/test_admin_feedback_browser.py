@@ -7,6 +7,8 @@ import pytest
 
 from helpers import TOKEN_A
 from passkey_helpers import request_id_in
+from service_helpers import free_port
+from test_member_names import prepare_named_members
 from test_admin import rpc, web_gateway
 
 playwright = pytest.importorskip('playwright.async_api')
@@ -45,27 +47,39 @@ async def open_permission(page, connection, t):
 
 
 @pytest.mark.parametrize('locale', ['en-US', 'zh-CN'])
-async def test_rename_and_imap_preview_feedback_in_the_open_dialog(tmp_path, locale):
+async def test_member_id_and_imap_preview_feedback_in_the_open_dialog(tmp_path, locale):
     def t(en, zh):
         return zh if locale == 'zh-CN' else en
-    async with admin_page(tmp_path, locale) as (page, origin):
-        label = 'Greg <b>林</b>'
-        await page.locator('.profile-name').click()
-        await page.get_by_label(t('Name', '名字'), exact=True).fill(label)
-        await page.get_by_role('button', name=t('Save name', '保存名称'), exact=True).click()
-        await playwright.expect(page.locator('.profile-name')).to_have_text(label)
-        assert await page.locator('.profile-name b').count() == 0
-        await page.reload()
-        await playwright.expect(page.locator('.profile-name')).to_have_text(label)
+    port = free_port()
+    path = await prepare_named_members(tmp_path, port)
+    async with admin_page(tmp_path, locale, path=path, port=port) as (page, origin):
+        await playwright.expect(page.locator('.profile-name')).to_have_text('person_a')
+        await page.get_by_role('link', name=t('Members', '群组成员'), exact=True).click()
+        await playwright.expect(page.get_by_role('heading', name='person_a', exact=True)).to_be_visible()
+        await playwright.expect(page.get_by_role('heading', name='household', exact=True)).to_be_visible()
+        await playwright.expect(page.get_by_text('visible-owner', exact=True)).to_have_count(0)
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         assert await page.get_by_role('button', name=t('Sign out', '退出'), exact=True).evaluate('(node) => node.getBoundingClientRect().height < 50')
         if directory := os.environ.get('AGW_TEST_ARTIFACTS'):
             Path(directory).mkdir(parents=True, exist_ok=True)
             await page.screenshot(path=str(Path(directory) / f'member-name-{locale}.png'))
-        pending = (await rpc(origin, TOKEN_A, 'tools/call', {'name': 'a_add_note', 'arguments': {'folder': 'inbox', 'text': 'name UI test'}})).json()
+        for old, new, en, zh in (
+            ('person_b', 'renamed-member', 'Rename member', '修改成员名称'),
+            ('other-household', 'renamed-group', 'Rename group', '修改群组名称'),
+        ):
+            card = page.locator('.card').filter(has=page.get_by_role('heading', name=old, exact=True))
+            await card.get_by_role('button', name=t(en, zh), exact=True).click()
+            rename = page.get_by_role('dialog', name=t(en, zh))
+            await rename.get_by_label(t('Name', '名字'), exact=True).fill(new)
+            await rename.get_by_role('button', name=t('Save name', '保存名称'), exact=True).click()
+            await playwright.expect(page.get_by_role('heading', name=new, exact=True)).to_be_visible()
+        pending = (await rpc(origin, TOKEN_A, 'tools/call', {'name': 'gateway_call_tool', 'arguments': {
+            'tool': 'notes_add_note', 'connection': 'notes-a', 'idempotency_key': 'name-ui-test',
+            'arguments': {'folder': 'inbox', 'text': 'name UI test'},
+        }})).json()
         request_id = request_id_in(pending['result']['content'][0]['text'])
         await page.goto(origin + '/approvals/r/' + request_id)
-        await playwright.expect(page.locator('dl')).to_contain_text(label)
+        await playwright.expect(page.locator('dl')).to_contain_text('person_a')
         assert await page.locator('dl b').count() == 0
         await page.goto(origin + '/admin/')
         await page.get_by_role('link', name=t('Connectors', '连接器'), exact=True).click()
@@ -167,7 +181,7 @@ async def test_prepared_proposals_review_in_browser_without_credential_fields(tm
         })""")
 
         confirmations = []
-        operations = {"oauth-clients/save", "oauth/mcp/start", "connections/preview", "connections/apply"}
+        operations = {"oauth-clients/save", "oauth-clients/rename", "oauth/mcp/start", "connections/preview", "connections/apply"}
 
         def remember_confirmation(request):
             operation = urlsplit(request.url).path.removeprefix("/admin/api/")
@@ -249,11 +263,10 @@ async def test_prepared_proposals_review_in_browser_without_credential_fields(tm
         installed = page.locator('.row').filter(has_text='browser-oauth')
         await playwright.expect(installed.get_by_text('Installed', exact=True)).to_be_visible()
         await installed.get_by_role('button', name='Rename', exact=True).click()
-        editor = page.get_by_role('dialog', name='Rename OAuth client', exact=True)
-        await editor.get_by_label('Display name', exact=True).fill('Synthetic Work')
-        await editor.get_by_role('button', name='Save name', exact=True).click()
-        await page.reload()
-        await playwright.expect(installed).to_contain_text('Synthetic Work (browser-oauth)')
+        rename = page.get_by_role('dialog', name='Rename OAuth client')
+        await rename.get_by_label('Name', exact=True).fill('renamed-browser-oauth')
+        await rename.get_by_role('button', name='Save name', exact=True).click()
+        await playwright.expect(page.get_by_text('renamed-browser-oauth · ' + ISSUER, exact=True)).to_be_visible()
         assert not remote.requests
 
         config = {"kind": "http_mcp", "id": "browser-remote", "url": URL, "auth": auth,
@@ -267,7 +280,7 @@ async def test_prepared_proposals_review_in_browser_without_credential_fields(tm
                 await route.fulfill(status=302, headers={"Location": callback + "?" + query})
 
             await page.route(ISSUER + "/authorize?*", accept_consent)
-            config.update(oauth_client="browser-oauth", scope="notes.read")
+            config.update(oauth_client="renamed-browser-oauth", scope="notes.read")
         connection, connector_review = await prepare_request(config, credentials)
         await playwright.expect(connector_review.get_by_text('shared-agent · read.note · Read')).to_be_visible()
         button = "Start OAuth authorization" if auth == "oauth" else "Approve and load tools"
@@ -279,4 +292,4 @@ async def test_prepared_proposals_review_in_browser_without_credential_fields(tm
         await playwright.expect(connection).to_have_count(0)
         await playwright.expect(page.locator('tr[data-connection="browser-remote"]')).to_be_visible()
         review = "oauth/mcp/start" if auth == "oauth" else "connections/preview"
-        assert confirmations == ["submit OAuth client", review, "connections/apply"]
+        assert confirmations == ["submit OAuth client", "oauth-clients/rename", review, "connections/apply"]

@@ -138,6 +138,9 @@ class PasskeyApprover(RequestStore):
     def identity_label(self, principal: str) -> str:
         return self.name_of(principal)
 
+    def user_handle(self, credential) -> bytes:
+        return credential["principal"].encode("utf-8")
+
     # -- the Approver interface ---------------------------------------------------
 
     async def authorize(self, request: ApprovalRequest, key=None, *, preview=None) -> ApprovalDecision:
@@ -397,7 +400,7 @@ class PasskeyApprover(RequestStore):
                 owner = next(r for r in allowed if bytes(r["id"]) == used.credential_id)
                 decided_by = owner["principal"]
                 handle = parsed.response.user_handle
-                if handle is not None and bytes(handle) != decided_by.encode("utf-8"):
+                if handle is not None and bytes(handle) != self.user_handle(owner):
                     raise Refused("verification_failed")
                 # A signature counter that goes backwards means a cloned authenticator. Synced
                 # passkeys always report 0, which is why 0 -> 0 is accepted.

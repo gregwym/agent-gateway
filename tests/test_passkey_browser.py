@@ -189,7 +189,7 @@ async def test_admin_copies_new_member_registration_link(tmp_path, locale):
         await admin.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
         await admin.get_by_role("link", name=t("Members", "群组成员"), exact=True).click()
         await admin.get_by_role("button", name=t("Add member", "添加成员"), exact=True).click()
-        await admin.get_by_label(t("Name", "名字"), exact=True).fill("Alex 林")
+        await admin.get_by_label(t("Name", "名字"), exact=True).fill("alex-lin")
         await admin.get_by_role("button", name=t("Add", "添加"), exact=True).click()
         await admin.get_by_role("button", name=t("Create passkey link", "生成通行密钥链接"), exact=True).click()
         link = await admin.get_by_label(t("Registration link", "注册链接"), exact=True).input_value()
@@ -210,7 +210,7 @@ async def test_admin_copies_new_member_registration_link(tmp_path, locale):
             await member.get_by_role("button", name=t("Register passkey", "注册通行密钥"), exact=True).click()
             await playwright.expect(member.locator(".notice.ok")).to_contain_text(t("Passkey registered.", "通行密钥已注册"))
             await admin.reload()
-            card = admin.locator(".card").filter(has=admin.get_by_role("heading", name="Alex 林", exact=True))
+            card = admin.locator(".card").filter(has=admin.get_by_role("heading", name="alex-lin", exact=True))
             await playwright.expect(card).to_contain_text(t("1 passkey(s) registered", "已注册 1 个通行密钥"))
         finally:
             await member_context.close()

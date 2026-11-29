@@ -19,7 +19,7 @@ def view(state, cfg):
     return {
         "mailboxes": sorted(mailboxes(cfg)),
         "host_managed": sorted({event.connection for event in cfg.mail_events} - set(state.get("web_mail_takeovers", ()))),
-        "targets": [{"id": key, "label": target["label"], "url": target["url"], "event_type": target["event_type"],
+        "targets": [{"id": key, "url": target["url"], "event_type": target["event_type"],
                      "connections": sorted(target["bindings"])}
                     for key, target in state.get("mail_webhooks", {}).items()],
     }
@@ -38,12 +38,13 @@ def runtime_targets(state, cfg):
 
 
 def stage(state, cfg, body):
-    if body.keys() != {"revision", "id", "label", "url", "event_type", "secret", "connections", "take_over"}:
+    if body.keys() - {"label", "new_id"} != {"revision", "id", "url", "event_type", "secret", "connections", "take_over"}:
         raise Refused("mail_webhook_invalid", 400)
-    key, label, url, event_type, secret = (body[field] for field in ("id", "label", "url", "event_type", "secret"))
+    key, url, event_type, secret = (body[field] for field in ("id", "url", "event_type", "secret"))
+    new_id = body.get("new_id", key)
     connections = body["connections"]
-    if (not all(isinstance(value, str) for value in (key, label, url, event_type, secret))
-            or not 1 <= len(label) <= 100 or _CONTROL.search(label)
+    if (not all(isinstance(value, str) for value in (key, new_id, url, event_type, secret))
+            or (not key or new_id != key) and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", new_id)
             or not 1 <= len(event_type) <= 200 or _CONTROL.search(event_type)
             or len(secret) > 4096 or _CONTROL.search(secret)
             or not _OPENBOT_URL.fullmatch(url)
@@ -56,6 +57,8 @@ def stage(state, cfg, body):
     previous = targets.get(key)
     if (key and previous is None) or (not key and (len(targets) >= 32 or not connections)):
         raise Refused("mail_webhook_invalid", 400)
+    if new_id != key and new_id in targets:
+        raise Refused("mail_webhook_name_exists", 409)
     if any(other_key != key and target["url"] == url for other_key, target in targets.items()):
         raise Refused("mail_webhook_duplicate", 409)
     if any(sum(connection in target["bindings"] for other_key, target in targets.items() if other_key != key) >= 8
@@ -73,8 +76,10 @@ def stage(state, cfg, body):
     state["web_mail_takeovers"] = sorted(takeovers | conflicts)
 
     bindings = previous["bindings"] if same_url else {}
-    key = key or uuid4().hex
-    targets[key] = {"label": label, "url": url, "event_type": event_type,
-                    "secret": secret or previous["secret"],
-                    "bindings": {connection: bindings.get(connection) or uuid4().hex for connection in connections}}
-    return key
+    if key and key != new_id:
+        del targets[key]
+    target = dict(previous) if previous and key == new_id else {}
+    target.update(url=url, event_type=event_type, secret=secret or previous["secret"],
+                  bindings={connection: bindings.get(connection) or uuid4().hex for connection in connections})
+    targets[new_id] = target
+    return new_id
