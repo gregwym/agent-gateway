@@ -49,8 +49,8 @@ docker compose pull
 
 **镜像由 CI 构建。** `master` 上每个通过验收的 commit 都会发布一对镜像（amd64 与 arm64），tag 为
 `<pyproject 版本>-<commit 前 12 位>`，例如 `0.19.5-e12687a40e83`；对应 Actions 运行的摘要里也列出了完整镜像名。
-tag 和 commit 一一对应，不会被覆盖，也没有浮动的 `latest`。`deploy/` 用和镜像同一个 commit 的版本，
-之后的命令都加 `--no-build`，确保主机只拉取、不构建。不设这两个变量时 Compose 退回本机构建
+tag 和 commit 一一对应，不会被覆盖，也没有浮动的 `latest`。`deploy/` 用和镜像同一个 commit 的版本。
+用 `docker compose up --no-build` 启动已拉取的镜像。不设这两个变量时 Compose 退回本机构建
 （`docker compose build`），只用于开发。
 
 然后按顺序：
@@ -247,7 +247,7 @@ URL 只接受 https。请求从 Gateway 容器出站，主机需要能访问该�
 在 `deploy/` 下用 Compose 的 `admin` 服务运行维护命令。该服务沿用网关的运行用户，并以可写方式挂载配置和状态目录。
 
 ```sh
-docker compose run --rm --no-build admin admin -c /config/gateway.yaml rename connection OLD NEW --updated-config /config/updated.yaml --write
+docker compose run --rm admin admin -c /config/gateway.yaml rename connection OLD NEW --updated-config /config/updated.yaml --write
 ```
 
 命中宿主 YAML 才需要 `--updated-config`。维护命令移动该连接的状态目录，保留游标、待发事件 ID 和已发送邮件副本，
