@@ -191,14 +191,14 @@ async def test_failed_member_rename_preserves_live_proposals_and_staged_credenti
         pending = {}
         async with httpx2.AsyncClient(trust_env=False) as submitter:
             for name in ("resume-after-error", "affected-by-rename"):
+                token, digest = upload_token()
                 row = await call(origin, "gateway_config_provision", {"kind": "http_mcp", "id": name,
-                                 "url": URL, "auth": "bearer", "prepared": True, "owner": "person_b"})
-                ticket = await submitter.post(row["intake_url"], headers={"Authorization": f"Bearer {TOKEN_A}"})
-                assert ticket.status_code == 200, ticket.text
+                                 "url": URL, "auth": "bearer", "prepared": True, "owner": "person_b",
+                                 "intake_sha256": digest})
                 staged = await submitter.put(row["intake_url"], headers={
-                    "Authorization": "Bearer " + ticket.json()["token"],
+                    "Authorization": "Bearer " + token,
                 }, json={"token": upstream.access})
-                assert staged.status_code == 200
+                assert staged.status_code == 200, staged.text
                 pending[name] = (row["id"], staged.json()["version"])
         store = gw.app.state.admin.store
         save, revision = store.save, store.state["revision"]
@@ -519,7 +519,7 @@ async def test_prepared_oauth_uses_staged_credentials_and_applies_exact_agent_gr
         assert "simulated result" in still_used["result"]["content"][0]["text"]
         denied = await invoke(read_tool, "prepared-denied", {}, connection=args["id"], token=TOKEN_A)
         assert denied["error"]["message"] == "Unknown tool"
-        renamed_id = "renamed-client"
+        renamed_id = "renamed-" + "a" * 40
         current_vault = gw.app.state.admin.oauth
         current_config = gw.app.state.runtime.gateway.cfg
         original_ref = current_config.connection(args["id"]).oauth_ref
@@ -545,6 +545,11 @@ async def test_prepared_oauth_uses_staged_credentials_and_applies_exact_agent_gr
         used_after_rename = await invoke(read_tool, "after-client-rename", {}, connection=args["id"])
         assert "simulated result" in used_after_rename["result"]["content"][0]["text"]
         assert current_vault.records[new_ref]["tokens"]["refresh_token"] != old_tokens["refresh_token"]
+        after_rename = await propose("with-renamed-client", args | {
+            "id": "uses-renamed-client", "oauth_client": renamed_id,
+        })
+        assert after_rename["status"] == "pending"
+        assert after_rename["config"]["oauth_client"] == renamed_id
         await propose("legacy-pending", {"kind": "http_mcp", "id": "legacy-pending",
                                          "url": URL, "auth": "none", "prepared": False})
         if use_digest:

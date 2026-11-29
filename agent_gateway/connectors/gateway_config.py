@@ -38,7 +38,7 @@ def definitions():
         "url": string("HTTPS Streamable HTTP MCP endpoint.", 1000),
         "service": ALIAS,
         "auth": {"enum": ["none", "oauth", "bearer", "header"]},
-        "oauth_client": ALIAS,
+        "oauth_client": string("System OAuth client ID.", 48, NAME),
         "scope": string("Space-separated OAuth scopes for this connection.", 500),
         "prepared": {"type": "boolean", "description": "Use the no-entry approval flow."},
         "intake_sha256": {
