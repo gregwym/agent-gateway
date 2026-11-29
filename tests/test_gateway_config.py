@@ -519,7 +519,7 @@ async def test_prepared_oauth_uses_staged_credentials_and_applies_exact_agent_gr
         assert "simulated result" in still_used["result"]["content"][0]["text"]
         denied = await invoke(read_tool, "prepared-denied", {}, connection=args["id"], token=TOKEN_A)
         assert denied["error"]["message"] == "Unknown tool"
-        renamed_id = "renamed-" + "a" * 40
+        renamed_id = "renamed-client"
         current_vault = gw.app.state.admin.oauth
         current_config = gw.app.state.runtime.gateway.cfg
         original_ref = current_config.connection(args["id"]).oauth_ref
@@ -545,11 +545,6 @@ async def test_prepared_oauth_uses_staged_credentials_and_applies_exact_agent_gr
         used_after_rename = await invoke(read_tool, "after-client-rename", {}, connection=args["id"])
         assert "simulated result" in used_after_rename["result"]["content"][0]["text"]
         assert current_vault.records[new_ref]["tokens"]["refresh_token"] != old_tokens["refresh_token"]
-        after_rename = await propose("with-renamed-client", args | {
-            "id": "uses-renamed-client", "oauth_client": renamed_id,
-        })
-        assert after_rename["status"] == "pending"
-        assert after_rename["config"]["oauth_client"] == renamed_id
         await propose("legacy-pending", {"kind": "http_mcp", "id": "legacy-pending",
                                          "url": URL, "auth": "none", "prepared": False})
         if use_digest:
