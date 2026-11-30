@@ -124,7 +124,12 @@ class RequestStore:
             "UPDATE requests SET status='expired', arguments=NULL, preview=NULL WHERE status IN ('pending','approved','queued') AND expires<=?",
             (now,),
         )
-        db.execute("DELETE FROM requests WHERE status NOT IN ('pending','approved','queued') AND created<?", (now - self._retention,))
+        db.execute(
+            "DELETE FROM requests WHERE status NOT IN ('pending','approved','queued')"
+            " AND COALESCE((SELECT finished FROM task_state WHERE id=requests.id), used,"
+            " CASE WHEN status='expired' THEN expires ELSE decided END, created)<?",
+            (now - self._retention,),
+        )
         db.execute("DELETE FROM dispatch WHERE id NOT IN (SELECT id FROM requests)")
         db.execute("DELETE FROM task_state WHERE id NOT IN (SELECT id FROM dispatch)")
         db.execute("DELETE FROM request_keys WHERE request_id NOT IN (SELECT id FROM dispatch)")

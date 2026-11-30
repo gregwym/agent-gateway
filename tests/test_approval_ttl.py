@@ -92,6 +92,31 @@ async def test_the_published_limit_matches_new_submissions(tmp_path, monkeypatch
         assert "minutes" in text_of(pending)
 
 
+async def test_long_wait_preserves_completed_approval_and_original_key(tmp_path, monkeypatch):
+    monkeypatch.setenv(MAX_ENV, "172800")
+    clock = [1_800_000_000]
+    monkeypatch.setattr(passkey, "_now", lambda: clock[0])
+    raw = approval_config()
+    raw["audit"]["retention_days"] = 1
+    submit = {**WRITE, "idempotency_key": "long-wait", "approval_ttl_seconds": 172_800}
+    async with running_gateway(await prepare(tmp_path, raw)) as gw, agent(gw.url, TOKEN_A) as client:
+        page = Page(gw.base)
+        authenticator = await page.enroll(gw.gateway, "person_a")
+        request_id, _ = await expiry(page, await client.call_tool(BROKER, submit))
+        clock[0] += 86_401
+        assert (await page.decide("approve", request_id, authenticator))[0] == 200
+        query = {"idempotency_key": "long-wait", "wait_seconds": 15}
+        completed = await client.call_tool(BROKER, query)
+        assert completed.structured_content["status"] == "succeeded"
+
+        assert (await page.view(request_id))[0] == 200
+        assert (await client.call_tool(BROKER, query)).structured_content == completed.structured_content
+        assert (await client.call_tool(BROKER, submit)).structured_content == completed.structured_content
+
+        clock[0] += 86_401
+        assert (await page.view(request_id))[0] == 404
+
+
 async def test_mail_archive_requests_can_wait_a_day_before_passkey_approval(tmp_path, monkeypatch):
     monkeypatch.delenv(MAX_ENV, raising=False)
     clock = [1_800_000_000]
