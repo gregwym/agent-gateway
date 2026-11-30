@@ -9,10 +9,46 @@ import pytest
 from agent_gateway import __version__, export_web_session
 from agent_gateway.credentials import EncryptedFileStore
 from helpers import TOKEN_HOUSE
-from test_admin import rpc, web_gateway
+from service_helpers import free_port
+from test_admin import prepare_empty_admin, rpc, web_gateway
 
 playwright = pytest.importorskip('playwright.async_api')
 pytestmark = [pytest.mark.anyio, pytest.mark.browser]
+
+
+async def test_browser_chooses_and_renames_first_administrator(tmp_path):
+    port = free_port()
+    config = await prepare_empty_admin(tmp_path, port)
+    async with web_gateway(tmp_path, path=config, port=port) as (_, _, origin, _):
+        async with playwright.async_playwright() as driver:
+            browser = await driver.chromium.launch()
+            try:
+                context = await browser.new_context(locale='en-US')
+                page = await context.new_page()
+                cdp = await context.new_cdp_session(page)
+                await cdp.send('WebAuthn.enable')
+                authenticator = await cdp.send('WebAuthn.addVirtualAuthenticator', {'options': {
+                    'protocol': 'ctap2', 'transport': 'internal', 'hasResidentKey': True,
+                    'hasUserVerification': True, 'isUserVerified': True, 'automaticPresenceSimulation': True,
+                }})
+                await page.goto((tmp_path / 'admin-setup-link').read_text().strip())
+                await page.get_by_label('Administrator name').fill('first-admin')
+                await page.get_by_role('button', name='Create administrator passkey').click()
+                await page.get_by_role('link', name='Members', exact=True).click()
+                card = page.locator('.card').filter(has=page.get_by_role('heading', name='first-admin'))
+                await playwright.expect(card.get_by_text('Administrator', exact=True)).to_be_visible()
+                before = await cdp.send('WebAuthn.getCredentials', authenticator)
+                await card.get_by_role('button', name='Rename member').click()
+                await page.get_by_role('dialog').get_by_label('Name', exact=True).fill('new-admin')
+                await page.get_by_role('button', name='Save name').click()
+                await playwright.expect(page.get_by_text('Name saved. Sign in with your existing passkey.')).to_be_visible()
+                await page.get_by_role('button', name='Sign in with passkey').click()
+                await playwright.expect(page.get_by_role('heading', name='new-admin', exact=True)).to_be_visible()
+                after = await cdp.send('WebAuthn.getCredentials', authenticator)
+                assert [key['credentialId'] for key in before['credentials']] == [key['credentialId'] for key in after['credentials']]
+                assert page.url == origin + '/admin/members'
+            finally:
+                await browser.close()
 
 
 @pytest.mark.parametrize('locale', ['en-US', 'zh-CN'])

@@ -1,21 +1,22 @@
 """Passkey-only administrator login, bootstrap, and revocable server-side sessions.
 
-Administrator identity is set by the host's immutable YAML, not by a browser or
-an MCP token. Credentials are shared with approval WebAuthn; roles are not.
+The host's private setup link authorizes the first administrator registration.
+Credentials are shared with approval WebAuthn; roles are not.
 """
 import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
-from pathlib import Path
 
 from fido2.utils import websafe_encode
 from fido2.webauthn import AttestedCredentialData, AuthenticationResponse, RegistrationResponse
 from fido2.webauthn import ResidentKeyRequirement, UserVerificationRequirement
 
 from .approval import canonical
+from .config import NAME
 from .passkey import Refused
 
 SCHEMA = """
@@ -35,25 +36,52 @@ def digest(value):
 
 
 class AdminAuth:
-    def __init__(self, cfg, approver):
-        self.cfg = cfg
+    def __init__(self, store, approver):
+        self.store = store
+        self.cfg = store.base
         self.approver = approver
-        self.owner = cfg.admin.owner
-        self.link_file = cfg.admin.state.with_name("admin-setup-link")
+        self.link_file = self.cfg.admin.state.with_name("admin-setup-link")
         with approver._db() as db:
             for statement in SCHEMA.split(";"):
                 if statement.strip():
                     db.execute(statement)
 
+    @property
+    def owner(self):
+        return self.store.admin_owner(self.store.state)
+
+    def _initialized(self, db, state):
+        owner = self.store.admin_owner(state)
+        return "admin_owner" in state or bool(owner and self.approver._credentials(db, [owner]))
+
     def initialized(self):
+        with self.approver._db(write=False) as db:
+            return self._initialized(db, self.store.state)
+
+    def recover_setup(self):
+        if not (pending := self.store.state.get("pending_admin_setup")):
+            return
         with self.approver._db() as db:
-            return bool(self.approver._credentials(db, [self.owner]))
+            key = (bytes.fromhex(pending["key"]), pending["owner"])
+            if db.execute("SELECT 1 FROM credentials WHERE id=? AND principal=?", key).fetchone():
+                state, reports = self.store.initial_admin(pending["owner"])
+                self.store.save(state)
+                self.store.catalog_updates = reports
+                self.link_file.unlink(missing_ok=True)
+            else:
+                state = dict(self.store.state)
+                del state["pending_admin_setup"]
+                self.store.save(state)
 
     def setup_link(self, *, rotate=False):
         """Keep the bootstrap URL in a 0600 host file, never in HTTP/log output."""
         now = int(time.time())
         with self.approver._db() as db:
-            if self.approver._credentials(db, [self.owner]):
+            # A CLI process may have read the store before the browser finished setup.
+            state = self.store.read()
+            if "pending_admin_setup" in state or "pending_passkey_rename" in state:
+                raise Refused("admin_busy", 409)
+            if self._initialized(db, state):
                 self.link_file.unlink(missing_ok=True)
                 raise Refused("already_initialized", 409)
             old = db.execute("SELECT * FROM admin_bootstrap WHERE id=1").fetchone()
@@ -70,24 +98,41 @@ class AdminAuth:
                 output.write(link + "\n")
         return link
 
-    def begin(self, action, code=""):
+    def _setup_owner(self, db, owner):
+        if self.owner is not None:
+            if owner is not None and owner != self.owner:
+                raise Refused("invalid_member_name", 400)
+            return self.owner
+        if not isinstance(owner, str) or not re.fullmatch(NAME, owner):
+            raise Refused("invalid_member_name", 400)
+        if owner in self.store.state["config"]["principals"] or self.approver._credentials(db, [owner]):
+            raise Refused("duplicate_member", 409)
+        return owner
+
+    def _bootstrap(self, db, code_hash):
+        row = db.execute("SELECT * FROM admin_bootstrap WHERE id=1").fetchone()
+        if (not row or row["expires"] <= int(time.time()) or not hmac.compare_digest(row["code"], code_hash)
+                or self._initialized(db, self.store.state) or "pending_admin_setup" in self.store.state):
+            raise Refused("invalid_setup_link")
+
+    def begin(self, action, code="", owner=None):
         if action not in ("setup", "login") or not isinstance(code, str) or len(code) > 128:
             raise Refused("invalid_argument", 400)
         now = int(time.time())
         with self.approver._db() as db:
             db.execute("DELETE FROM admin_ceremonies WHERE expires<=?", (now,))
-            existing = self.approver._credentials(db, [self.owner])
             if action == "setup":
-                row = db.execute("SELECT * FROM admin_bootstrap WHERE id=1").fetchone()
-                if existing or not row or row["expires"] <= now or not hmac.compare_digest(row["code"], digest(code)):
-                    raise Refused("invalid_setup_link")
-                target = row["code"]
+                code_hash = digest(code)
+                self._bootstrap(db, code_hash)
+                owner = self._setup_owner(db, owner)
+                target = code_hash + ":" + owner
                 options, state = self.approver._server.register_begin(
-                    {"id": self.owner.encode(), "name": self.approver.name_of(self.owner), "displayName": self.approver.name_of(self.owner)},
+                    {"id": owner.encode(), "name": owner, "displayName": owner},
                     resident_key_requirement=ResidentKeyRequirement.REQUIRED,
                     user_verification=UserVerificationRequirement.REQUIRED,
                 )
             else:
+                existing = self.approver._credentials(db, [self.owner])
                 if not existing:
                     raise Refused("not_initialized")
                 target = self.owner
@@ -102,7 +147,7 @@ class AdminAuth:
                        (ceremony, action, target, json.dumps(state), now + 120))
         return {"ceremony_id": ceremony, "options": dict(options)}
 
-    def finish(self, ceremony_id, response):
+    async def finish(self, ceremony_id, response, initialize):
         now = int(time.time())
         with self.approver._db() as db:
             row = db.execute("SELECT * FROM admin_ceremonies WHERE id=?", (ceremony_id,)).fetchone()
@@ -117,33 +162,49 @@ class AdminAuth:
                 raise ValueError()
         except Exception:
             raise Refused("verification_failed") from None
-        with self.approver._db() as db:
-            if registration:
-                bootstrap = db.execute("SELECT * FROM admin_bootstrap WHERE id=1").fetchone()
-                if (not bootstrap or bootstrap["expires"] <= now or bootstrap["code"] != row["target"]
-                        or self.approver._credentials(db, [self.owner])):
-                    raise Refused("invalid_setup_link")
-                try:
-                    result = self.approver._server.register_complete(json.loads(row["state"]), parsed)
-                    credential = result.credential_data
-                    if credential is None:
-                        raise ValueError()
-                    db.execute("INSERT INTO credentials VALUES (?,?,?,?,?)",
-                               (credential.credential_id, self.owner, bytes(credential), result.counter, now))
-                except Exception:
-                    raise Refused("verification_failed") from None
-                credential_id = credential.credential_id
-                db.execute("DELETE FROM admin_bootstrap")
-            else:
-                credential_id = self._verify_assertion(db, json.loads(row["state"]), parsed)
-            token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
-            db.execute("DELETE FROM admin_sessions WHERE expires<=?", (now,))
-            db.execute("DELETE FROM admin_sessions WHERE id IN (SELECT id FROM admin_sessions ORDER BY expires DESC LIMIT -1 OFFSET 7)")
-            db.execute("INSERT INTO admin_sessions VALUES (?,?,?,?)",
-                       (digest(token), credential_id, csrf, now + self.cfg.admin.session_seconds))
         if registration:
+            code_hash, _, owner = row["target"].partition(":")
+            if not owner:
+                raise Refused("expired_ceremony")
+            try:
+                result = self.approver._server.register_complete(json.loads(row["state"]), parsed)
+                credential = result.credential_data
+                if credential is None:
+                    raise ValueError()
+            except Exception:
+                raise Refused("verification_failed") from None
+
+            def register(stage=None):
+                with self.approver._db() as db:
+                    self._bootstrap(db, code_hash)
+                    self._setup_owner(db, owner)
+                    if stage is not None:
+                        stage()
+                    db.execute("INSERT INTO credentials VALUES (?,?,?,?,?)",
+                               (credential.credential_id, owner, bytes(credential), result.counter, now))
+                    db.execute("DELETE FROM admin_bootstrap")
+                    db.execute("DELETE FROM admin_ceremonies WHERE action='setup'")
+
+            if self.owner is None:
+                await initialize(owner, credential.credential_id, register)
+            else:
+                register()
             self.link_file.unlink(missing_ok=True)
+            with self.approver._db() as db:
+                token, csrf = self._new_session(db, credential.credential_id, now)
+        else:
+            with self.approver._db() as db:
+                credential_id = self._verify_assertion(db, json.loads(row["state"]), parsed)
+                token, csrf = self._new_session(db, credential_id, now)
         self.approver.audit.write("admin_setup" if registration else "admin_login", principal=self.owner)
+        return token, csrf
+
+    def _new_session(self, db, credential_id, now):
+        token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
+        db.execute("DELETE FROM admin_sessions WHERE expires<=?", (now,))
+        db.execute("DELETE FROM admin_sessions WHERE id IN (SELECT id FROM admin_sessions ORDER BY expires DESC LIMIT -1 OFFSET 7)")
+        db.execute("INSERT INTO admin_sessions VALUES (?,?,?,?)",
+                   (digest(token), credential_id, csrf, now + self.cfg.admin.session_seconds))
         return token, csrf
 
     def _verify_assertion(self, db, state, parsed):
