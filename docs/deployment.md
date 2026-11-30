@@ -461,23 +461,22 @@ call "$A" gateway_call_tool '{"idempotency_key":"af1bcf8c-22af-4721-bf2e-90dcd82
 
 ```yaml
 admin:
-  owner: person_a
   state: ../state/admin.enc
   session_seconds: 1800
 ```
 
-`owner` 必须是现有的非共享身份，由部署者指定。`approvals.origin` 填最终 HTTPS 域名，`server.allowed_hosts`
+`approvals.origin` 填最终 HTTPS 域名，`server.allowed_hosts`
 填对应的主机名。以 Tailscale Services 发布时，两处都用 Service 的域名。主机端发布 Service 和控制台批准主机后，
 还需要一条允许客户端访问 `svc:<服务名>` 的 `tcp:443` grant；主机批准不会自动授予客户端访问权限。
 
 部署者初始化一次主密钥（`docker compose run --rm admin secret init`），启动后首次设置链接会写在
 `data/state/admin-setup-link`。也可运行 `docker compose run --rm admin admin setup` 查看；链接丢失或过期用
 `docker compose run --rm admin admin setup --rotate` 更新。链接 24 小时有效，只能成功初始化一次；注册后文件删除。
-把此链接私下交给管理员。若该身份已有 Passkey，则直接打开 `/admin/` 登录，不再生成初始化链接。
+把此链接私下交给管理员。旧安装升级后直接打开 `/admin/`，用原 Passkey 登录。
 
 管理员随后全部在网页操作：
 
-1. 打开设置链接，用 Touch ID、设备密码或安全密钥创建 Passkey。
+1. 打开设置链接，填写管理员名称，用 Touch ID、设备密码或安全密钥创建 Passkey。
 2. 在「群组成员」添加个人，选择所属群组；使用网页生成的 15 分钟邀请链接注册审批 Passkey。
 3. 在「连接器」添加模拟笔记、IMAP、CalDAV、Gmail、HTTPS Reminders helper 或远程 MCP，审阅工具定义后应用。
 4. 点「验证连接」执行一次真正的只读请求。只启动了工具进程不表示上游账号凭据有效。
@@ -500,8 +499,9 @@ admin:
 
 「群组成员」和连接器的所有者选项显示现有 ID。添加成员时填 1–48 个小写字母、数字、连字符或下划线，并以字母开头。
 在群组或普通成员卡上改名时，网关会同步连接归属、审批人和群组关系，成员的原通行密钥仍可审批。
-管理员名称由主机指定。改管理员时走同一停机维护流程，以 `rename member OLD NEW` 更新 YAML 和状态，启动后用原通行密钥重新登录。
-如果旧名称参与 sidecar 会话目录命名，停掉使用该目录的进程，并用 `--sidecar-dir` 指定其状态根目录。
+管理员也可在成员卡上改自己的名字。用 Passkey 确认后，页面会退出会话，再用原 Passkey 登录。
+如果旧名称参与独立连接器的会话目录命名，先停掉使用该目录的进程，再运行 `rename member OLD NEW`，用 `--sidecar-dir` 指定状态根目录。
+旧安装若改过管理员名称，回切到仍要求 YAML 中填写 `admin.owner` 的版本前，先把管理员改回原名称或恢复对应的配置和状态。
 在 `gateway_search_connections` 返回中复制 `owner`，可直接填入 `gateway_config_provision` 的同名字段。
 连接器预览会显示加载状态；校验或网络错误直接显示在当前弹窗中，已填写内容会保留。
 预览只读取工具定义。内置连接器的「验证连接」检查实际账号访问；通用远程 MCP 只验证初始化和工具定义，不执行上游业务工具。
@@ -562,7 +562,7 @@ OAuth 的 access token、refresh token、客户端信息及发现的元数据保
 管理会话默认 30 分钟；请在 Agent 无法控制的设备或浏览器中登录。授予权限、更换审批人、签发或轮换 Token、
 管理 Passkey 以及应用连接器设置时，需要再次用管理员 Passkey 确认本次操作。
 接入或权限配置变更会等待正在执行的调用结束，最多 30 秒；这类修改会使旧审批失效。
-最后一个管理员 Passkey 不能从网页删除；所有设备都丢失时，由主机管理员用 `agw approval enroll <admin.owner>`
+最后一个管理员 Passkey 不能从网页删除；所有设备都丢失时，由主机管理员用 `agw approval enroll <当前管理员名称>`
 生成恢复注册链接，再从网页撤销丢失的 Passkey。
 
 ### 让 Agent 申请接入

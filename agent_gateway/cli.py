@@ -322,6 +322,7 @@ def cmd_approval(args: argparse.Namespace) -> int:
 
 def cmd_admin(args: argparse.Namespace) -> int:
     from .admin_auth import AdminAuth
+    from .admin_config import ManagedStore
     from .passkey import PasskeyApprover, Refused
     cfg = load_config(args.config)
     if not cfg.admin:
@@ -339,8 +340,9 @@ def cmd_admin(args: argparse.Namespace) -> int:
         print(json.dumps(report))
         return 0
     approver = PasskeyApprover(cfg.approvals, Audit(cfg.audit.path, cfg.audit.retention_days))
+    store = ManagedStore(Gateway(cfg, Lock.load(cfg.lock_file), resolve_secrets(cfg), Audit(None)))
     try:
-        print(AdminAuth(cfg, approver).setup_link(rotate=args.rotate))
+        print(AdminAuth(store, approver).setup_link(rotate=args.rotate))
         return 0
     except Refused as exc:
         print(f"error: {exc.code}", file=sys.stderr)

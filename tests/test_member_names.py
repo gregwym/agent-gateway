@@ -83,11 +83,9 @@ async def test_admin_id_and_discovered_owner_can_be_used_to_provision_oauth_mcp(
             assert approval['arguments']['owner'] == identity
 
 
-async def test_member_creation_uses_the_entered_id_and_admin_rename_requires_host(tmp_path):
+async def test_member_creation_uses_the_entered_id(tmp_path):
     async with web_gateway(tmp_path) as (gw, http, origin, path):
         await setup(http, origin, path)
-        admin = await change(http, 'members/rename', id='person_a', name='renamed-admin')
-        assert admin.status_code == 409 and admin.json()['error'] == 'rename_requires_host'
         invalid = await change(http, 'members/add', id='Invalid ID')
         assert invalid.status_code == 400 and invalid.json()['error'] == 'invalid_member_name'
         added = await change(http, 'members/add', id='alex', name='Ignored alias')
@@ -172,6 +170,67 @@ async def test_restart_recovers_interrupted_member_rename(tmp_path):
             request = await shared.call_tool('house_add_note', {'folder': 'family', 'text': 'recovered approver'})
             request_id = request_id_in(request.content[0].text)
             assert (await page.decide('approve', request_id, key, origin=origin))[0] == 200
+
+
+async def test_live_administrator_rename_keeps_passkey_and_retires_old_sessions(tmp_path):
+    port = free_port()
+    async with web_gateway(tmp_path, port=port) as (gw, http, origin, path):
+        key, _ = await setup(http, origin, path)
+        host_yaml = path.read_bytes()
+        view = await state(http)
+        change_name = {'id': 'person_a', 'name': 'new-admin', 'revision': view['revision']}
+        original_cookie = http.cookies.get('agw_admin')
+        assert (await http.post('/admin/api/members/rename', json=change_name)).json()['error'] == 'admin_confirmation_required'
+        renamed = await change(http, 'members/rename', id='person_a', name='new-admin')
+        assert renamed.status_code == 200 and renamed.json()['sign_in_required'], renamed.text
+        assert (await http.get('/admin/api/state', headers={'Cookie': f'agw_admin={original_cookie}'})).status_code == 401
+        await login(http, key, origin)
+        view = await state(http)
+        assert view['owner'] == 'new-admin'
+        assert next(c for c in view['connections'] if c['id'] == 'gateway_config')['owner'] == 'new-admin'
+        assert next(c for c in view['connections'] if c['id'] == 'notes-a')['owner'] == 'new-admin'
+        assert key.user_handle == b'person_a'
+        assert path.read_bytes() == host_yaml
+
+    async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, _):
+        await login(http, key, origin)
+        assert (await state(http))['owner'] == 'new-admin'
+        command = [sys.executable, '-m', 'agent_gateway.cli', 'admin', '-c', str(path), 'setup', '--rotate']
+        setup_again = await anyio.run_process(command, check=False)
+        assert setup_again.returncode == 2 and b'already_initialized' in setup_again.stderr
+        assert not (tmp_path / 'admin-setup-link').exists()
+        recovered_key = Authenticator()
+        enroll = await anyio.run_process([
+            sys.executable, '-m', 'agent_gateway.cli', 'approval', '-c', str(path), 'enroll', 'new-admin',
+        ])
+        link = next(line.strip() for line in enroll.stdout.decode().splitlines() if '/approvals/' in line)
+        code = link.split('#', 1)[1]
+        assert (await Page(origin, origin).decide('enroll', code, recovered_key, origin=origin))[0] == 200
+        await login(http, recovered_key, origin)
+        added = await change(http, 'members/add', id='person_a')
+        assert added.status_code == 200, added.text
+        normal_key = Authenticator()
+        code = gw.gateway.approver.new_enrollment('person_a').split('#', 1)[1]
+        assert (await Page(origin, origin).decide('enroll', code, normal_key, origin=origin))[0] == 200
+        begin = (await http.post('/admin/api/auth/begin', json={'action': 'login'})).json()
+        denied = await http.post('/admin/api/auth/finish', json={
+            'ceremony_id': begin['ceremony_id'], 'response': normal_key.response(begin, origin=origin),
+        })
+        assert denied.json()['error'] == 'verification_failed'
+
+
+async def test_administrator_rename_requires_maintenance_for_socket_connections(tmp_path):
+    port = free_port()
+    raw = approval_config(origin=f'http://localhost:{port}')
+    raw['admin'] = {'owner': 'person_a', 'state': 'admin.enc'}
+    path = await prepare(tmp_path, raw)
+    next(c for c in raw['connections'] if c['id'] == 'notes-a')['socket'] = str(tmp_path / 'connector.sock')
+    path.write_text(yaml.safe_dump(raw))
+    async with web_gateway(tmp_path, path=path, port=port) as (_, http, origin, _):
+        await setup(http, origin, path)
+        denied = await change(http, 'members/rename', id='person_a', name='new-admin')
+        assert denied.status_code == 409 and denied.json()['error'] == 'rename_requires_host'
+        assert (await state(http))['owner'] == 'person_a'
 
 
 async def test_stopped_administrator_rename_keeps_original_passkey(tmp_path):

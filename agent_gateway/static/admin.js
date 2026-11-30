@@ -436,12 +436,12 @@ async function passkeyResponse(start, registration = false) {
   return {ceremony_id: start.ceremony_id, response: {
     id: credential.id, rawId: toB64(credential.rawId), type: credential.type, response, clientExtensionResults: credential.getClientExtensionResults()}};
 }
-async function authenticate(action, code = '') {
-  const start = await api('auth/begin', {action, code});
+async function authenticate(action, code = '', owner) {
+  const start = await api('auth/begin', {action, code, owner});
   const result = await api('auth/finish', await passkeyResponse(start, action === 'setup'));
   csrf = result.csrf; setupCode = ''; await refresh(); await resumeGoogle();
 }
-async function welcome(initialized) {
+async function welcome(initialized, needsOwner = false) {
   version.hidden = true;
   app.replaceChildren(); document.getElementById('identity').replaceChildren();
   const welcome = el(app, 'section', undefined, 'welcome');
@@ -450,17 +450,19 @@ async function welcome(initialized) {
   el(welcome, 'p', tr('Connect accounts, decide what each agent can access, and approve sensitive actions with your passkey.', '连接账号，决定每个 Agent 能访问什么，并通过通行密钥批准敏感操作。'), 'muted');
   const card = el(welcome, 'div', undefined, 'card');
   el(card, 'h2', initialized ? tr('Administrator sign-in', '管理员登录') : tr('Create your administrator passkey', '创建管理员通行密钥'));
-  let input;
+  let input, name;
   if (!initialized) {
     el(card, 'p', tr('Use the private setup link supplied with your deployment. Your passkey also approves requests for your personal account.', '使用部署时提供的私密设置链接。这个通行密钥也可以批准你个人账号的请求。'), 'muted');
     if (!setupCode) input = field(card, tr('Setup link or code', '设置链接或设置码'), 'setup_code');
+    if (needsOwner) name = identityNameField(card, '', tr('Administrator name', '管理员名称'));
   }
   const status = el(card, 'p', '', 'muted');
   button(card, initialized ? tr('Sign in with passkey', '用通行密钥登录') : tr('Create administrator passkey', '创建管理员通行密钥'), async () => {
+    if (name && !name.reportValidity()) return;
     status.textContent = tr('Follow your device’s passkey prompt…', '请按设备提示完成通行密钥验证…');
     let code = setupCode || (input ? input.value.trim() : '');
     if (code.includes('#')) code = new URLSearchParams(code.split('#')[1]).get('setup') || '';
-    try { await authenticate(initialized ? 'login' : 'setup', code); }
+    try { await authenticate(initialized ? 'login' : 'setup', code, name?.value); }
     catch (error) { status.textContent = errorText(error); status.className = 'error'; }
   }, 'primary');
   el(welcome, 'footer', tr('Agent tokens cannot sign in here. Administrator access requires your passkey.', 'Agent Token 无法登录此页面，管理权限需要你的通行密钥。'));
@@ -495,8 +497,8 @@ async function mutate(path, data) {
 }
 async function refresh() { state = await api('state'); render(); }
 function householdOptions() { return state.households.map(h => [h.id, h.id]); }
-function identityNameField(parent, value = '') {
-  const name = field(parent, tr('Name', '名字'), 'id', value, 'text', tr(...messages.invalid_member_name));
+function identityNameField(parent, value = '', label = tr('Name', '名字')) {
+  const name = field(parent, label, 'id', value, 'text', tr(...messages.invalid_member_name));
   name.required = true;
   name.maxLength = 48;
   name.pattern = '[a-z][a-z0-9_\\-]{0,47}';
@@ -507,7 +509,15 @@ function renameRecord(operation, title, id) {
   const name = identityNameField(box, id);
   button(box, tr('Save name', '保存名称'), async () => {
     if (!name.reportValidity()) return;
-    await mutate(operation, {id, name: name.value});
+    if (operation === 'members/rename' && id === state.owner) {
+      const result = await api(operation, {revision: state.revision, id, name: name.value});
+      if (result.sign_in_required) {
+        csrf = ''; state = null; dialogs.replaceChildren(); await welcome(true);
+        notify(tr('Name saved. Sign in with your existing passkey.', '名称已保存，请用原通行密钥重新登录。'));
+      }
+    } else {
+      await mutate(operation, {id, name: name.value});
+    }
     box.close();
   }, 'primary');
   name.focus();
@@ -677,7 +687,7 @@ function members() {
     el(card, 'p', member.household, 'muted');
     el(card, 'p', tr(`${member.passkeys} passkey(s) registered`, `已注册 ${member.passkeys} 个通行密钥`), 'muted');
     const actions = el(card, 'div', undefined, 'actions');
-    if (member.id !== state.owner) button(actions, tr('Rename member', '修改成员名称'), () =>
+    button(actions, tr('Rename member', '修改成员名称'), () =>
       renameRecord('members/rename', tr('Rename member', '修改成员名称'), member.id));
     button(actions, tr('Get passkey link', '获取通行密钥链接'), () => showMemberPasskeyLink(member.id));
     if (member.id !== state.owner) button(actions, tr('Remove', '移除'), () => confirmAction(tr('Remove member?', '移除此成员？'), member.id, async () => mutate('members/remove', {id: member.id})), 'danger');
@@ -2155,7 +2165,7 @@ function advancedPermissions(parent, conn, client, populate) {
 }
 async function main() {
   try {
-    const status = await api('status'); if (status.authenticated) { csrf = status.csrf; await refresh(); await resumeGoogle(); } else await welcome(status.initialized);
+    const status = await api('status'); if (status.authenticated) { csrf = status.csrf; await refresh(); await resumeGoogle(); } else await welcome(status.initialized, status.needs_owner);
     if (navigationError) { const error = JSON.parse(navigationError.content); showError(app, serverError(error, error.status)); }
   }
   catch (error) { app.replaceChildren(); el(app, 'p', errorText(error), 'error'); }
