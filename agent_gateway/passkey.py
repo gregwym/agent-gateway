@@ -53,7 +53,7 @@ from starlette.routing import BaseRoute, Route
 
 from .approval import NOT_EXECUTED, ApprovalDecision, ApprovalRequest, canonical
 from .audit import Audit
-from .config import ApprovalsCfg
+from .config import ApprovalsCfg, approval_ttl_max_from_env
 from .request_store import RequestStore
 
 _SCHEMA = """
@@ -111,6 +111,7 @@ def _now() -> int:
 class PasskeyApprover(RequestStore):
     def __init__(self, cfg: ApprovalsCfg, audit: Audit, retention_days: int = 90, *, protected_key_file=None) -> None:
         self.cfg = cfg
+        self.approval_ttl_max_seconds = approval_ttl_max_from_env()
         super().__init__(cfg.store, audit, retention_days, cfg.request_ttl_seconds, extra_schema=_SCHEMA,
                          protected_key_file=protected_key_file)
         self._server = Fido2Server(
@@ -143,19 +144,23 @@ class PasskeyApprover(RequestStore):
 
     # -- the Approver interface ---------------------------------------------------
 
-    async def authorize(self, request: ApprovalRequest, key=None, *, preview=None) -> ApprovalDecision:
+    async def authorize(self, request: ApprovalRequest, key=None, *, preview=None,
+                        approval_ttl_seconds: int | None = None, expires_by: int | None = None) -> ApprovalDecision:
         """Reuse the matching request, or create one. `preview`, an async function, is awaited only
         when a new request is about to be created, never while the database is locked."""
         if preview is not None:
-            decision = self._authorize(request, key, create=False)
+            decision = self._authorize(request, key, create=False, approval_ttl_seconds=approval_ttl_seconds,
+                                       expires_by=expires_by)
             if decision is not None:
                 return decision
             request = dataclasses.replace(request, preview=await preview())
-        decision = self._authorize(request, key, create=True)
+        decision = self._authorize(request, key, create=True, approval_ttl_seconds=approval_ttl_seconds,
+                                   expires_by=expires_by)
         assert decision is not None
         return decision
 
-    def _authorize(self, request: ApprovalRequest, key, *, create: bool) -> ApprovalDecision | None:
+    def _authorize(self, request: ApprovalRequest, key, *, create: bool, approval_ttl_seconds: int | None,
+                   expires_by: int | None) -> ApprovalDecision | None:
         now = _now()
         with self._db() as db:
             self._sweep(db, now)
@@ -192,9 +197,13 @@ class PasskeyApprover(RequestStore):
                 )
             if not create:
                 return None
+            expires = now + (self.cfg.request_ttl_seconds if approval_ttl_seconds is None else approval_ttl_seconds)
+            if expires_by is not None:
+                expires = min(expires, expires_by)
+                if expires <= now:
+                    return ApprovalDecision(False, "proposal_credentials_changed", "The staged credentials have expired.")
             request_id = secrets.token_urlsafe(24)
             approvers = json.dumps(sorted(request.approvers))
-            expires = now + self.cfg.request_ttl_seconds
             self._insert_request(db, request_id, request, now, expires, key=key)
         self.audit.write(
             "approval_requested", approval=request_id, client=request.client_id, principal=request.principal,

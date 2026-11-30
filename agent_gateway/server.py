@@ -50,7 +50,7 @@ from . import __version__
 from .approval import NOT_EXECUTED, ApprovalRequest, Approver, DenyAllApprover, arguments_digest
 from .audit import Audit
 from .auth import StaticTokenVerifier, caller_of
-from .config import Config, ConnectionCfg, ToolCfg, is_mail_send
+from .config import DEFAULT_APPROVAL_TTL_MAX_SECONDS, Config, ConnectionCfg, ToolCfg, is_mail_send
 from .credentials import Scrubber
 from .lock import Lock
 from .policy import Policy
@@ -195,6 +195,11 @@ class Gateway:
         self.audit = audit
         self.policy = Policy(cfg)
         self.approver: Approver = approver or make_approver(cfg, audit)
+        from .passkey import PasskeyApprover
+
+        self.approval_ttl_max_seconds = (self.approver.approval_ttl_max_seconds
+                                         if isinstance(self.approver, PasskeyApprover)
+                                         else DEFAULT_APPROVAL_TTL_MAX_SECONDS)
         self.oauth = oauth
         self.website_catalogs = None
         web_mail_targets = web_mail_targets or {}
@@ -238,8 +243,9 @@ class Gateway:
         if who is None:
             raise MCPError(types.INVALID_REQUEST, "Not authenticated")
         if self.cfg.server.tool_discovery == "search":
-            from .discovery import TOOLS
-            return types.ListToolsResult(tools=TOOLS)
+            from .discovery import CALL_TOOL, TOOLS, broker_tool
+            tools = [broker_tool(self.approval_ttl_max_seconds) if tool.name == CALL_TOOL else tool for tool in TOOLS]
+            return types.ListToolsResult(tools=tools)
         tools = [
             route.exposed
             for name, route in self.routes.items()
@@ -263,6 +269,7 @@ class Gateway:
 
         key = None
         key_value = None
+        approval_ttl_seconds = None
         if name in discovery.BY_NAME and (self.cfg.server.tool_discovery == "search" or name == discovery.CALL_TOOL):
             def discovery_audit(decision, reason):
                 self.audit.write("tool_call", client=who.client_id, principal=who.principal, tool=name,
@@ -288,8 +295,16 @@ class Gateway:
             background = arguments.get("background", False)
             if existing := dispatcher.existing_key(ctx.request, key):
                 return dispatcher.submission(ctx, existing, key_value, background=background)
+            if "approval_ttl_seconds" in arguments:
+                approval_ttl_seconds = int(arguments["approval_ttl_seconds"])
+                if approval_ttl_seconds > self.approval_ttl_max_seconds:
+                    discovery_audit("deny", "invalid_approval_ttl")
+                    return _error(f"approval_ttl_seconds cannot exceed {self.approval_ttl_max_seconds}.")
             from .web_catalog import DESCRIPTIONS
             if self.website_catalogs and arguments["tool"] in DESCRIPTIONS:
+                if approval_ttl_seconds is not None:
+                    discovery_audit("deny", "approval_not_required")
+                    return _error("approval_ttl_seconds requires a tool that needs Passkey approval.")
                 return await self._submit_website_description(ctx, dispatcher, who, arguments, key, discovery_audit)
             choices = discovery.candidates(self, who, arguments)
             if not choices:
@@ -338,7 +353,8 @@ class Gateway:
 
         try:
             return await self._call(ctx, dispatcher, who, route, arguments, done,
-                                    background=background, key=key, key_value=key_value)
+                                    background=background, key=key, key_value=key_value,
+                                    approval_ttl_seconds=approval_ttl_seconds)
         except IdempotencyConflict:
             raise MCPError(types.INVALID_PARAMS, "This idempotency_key is already bound to another operation.") from None
         except MCPError:
@@ -560,7 +576,8 @@ class Gateway:
             }),
         )
 
-    async def _call(self, ctx, dispatcher, who, route, arguments, done, *, background=False, key=None, key_value=None):
+    async def _call(self, ctx, dispatcher, who, route, arguments, done, *, background=False, key=None, key_value=None,
+                    approval_ttl_seconds: int | None = None):
         prepared = self._prepare_call(who.client_id, route, arguments, done)
         if isinstance(prepared, types.CallToolResult):
             return prepared
@@ -571,6 +588,9 @@ class Gateway:
         if effect == "deny":
             done("deny", "policy_deny")
             return _error("The Agent does not have permission for this operation on the connection.")
+        if effect != "approval_required" and approval_ttl_seconds is not None:
+            done("deny", "approval_not_required")
+            return _error("approval_ttl_seconds requires a tool that needs Passkey approval.")
         from .connectors.gateway_config import ConfigConnection, PROPOSE
         config = self.upstreams[route.conn.id]
         review = (upstream_arguments.get("_oauth_review")
@@ -599,7 +619,9 @@ class Gateway:
         if isinstance(self.approver, PasskeyApprover):
             previewed = route.tool.upstream in mail_preview.TOOLS.get(bundled_kind(route.conn) or "", ())
             preview = (lambda: self._mail_preview(who, route, final_arguments, upstream_arguments)) if previewed else None
-            decision = await self.approver.authorize(request, key=key, preview=preview)
+            expires_by = upstream_arguments.get("_oauth_expires_at") if review and approval_ttl_seconds is not None else None
+            decision = await self.approver.authorize(request, key=key, preview=preview,
+                                                     approval_ttl_seconds=approval_ttl_seconds, expires_by=expires_by)
         elif key is not None:
             done("deny", "approval:unavailable")
             return _error(NOT_EXECUTED)
@@ -752,7 +774,8 @@ def build_app(gateway: Gateway) -> Starlette:
         async with runtime.lease() as current:
             result = await current.list_tools(ctx, params)
             if passkeys and current.cfg.server.tool_discovery == "all":
-                return types.ListToolsResult(tools=[*result.tools, discovery.BY_NAME[discovery.CALL_TOOL]])
+                return types.ListToolsResult(tools=[*result.tools,
+                                                    discovery.broker_tool(current.approval_ttl_max_seconds)])
             return result
 
     async def call_tool(ctx, params):

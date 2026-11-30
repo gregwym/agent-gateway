@@ -580,10 +580,11 @@ async def test_oauth_submissions_use_existing_delegation_and_isolate_concurrent_
                                     access="read_write_approval", approver="person_b")
             assert response.status_code == 200, response.text
 
-        async def submit(token, key, args=None):
+        async def submit(token, key, args=None, **options):
             params = {"idempotency_key": key, "wait_seconds": 10}
             if args is not None:
-                params.update(connection="gateway_config", tool="gateway_config_provision", arguments=args, background=True)
+                params.update(connection="gateway_config", tool="gateway_config_provision",
+                              arguments=args, background=True, **options)
             response = await rpc(origin, token, "tools/call", {"name": "gateway_call_tool", "arguments": params})
             return response.json()["result"]
 
@@ -591,6 +592,7 @@ async def test_oauth_submissions_use_existing_delegation_and_isolate_concurrent_
         assert unrelated["structuredContent"]["status"] == "pending"
         drafts = {}
         staged = {}
+        staged_expiry = {}
 
         async def prepare_client(token, name, config):
             ticket, digest = upload_token()
@@ -604,7 +606,9 @@ async def test_oauth_submissions_use_existing_delegation_and_isolate_concurrent_
                                               json={"client_id": name, "client_secret": secrets.token_urlsafe(24)})
             assert response.status_code == 200, response.text
             drafts[name] = proposal
-            staged[name] = config | {"proposal": proposal["id"], "staged_version": response.json()["version"]}
+            receipt = response.json()
+            staged[name] = config | {"proposal": proposal["id"], "staged_version": receipt["version"]}
+            staged_expiry[name] = receipt["expires_at"]
 
         config = {"kind": "oauth_client", "id": "same-client", "issuer": ISSUER, "prepared": True}
         async with anyio.create_task_group() as tasks:
@@ -618,10 +622,11 @@ async def test_oauth_submissions_use_existing_delegation_and_isolate_concurrent_
         other_version = await submit(TOKEN_A, "other-version", two | {"staged_version": one["staged_version"]})
         assert other_version["isError"] and "proposal_credentials_changed" in json.dumps(other_version)
 
-        first = await submit(TOKEN_HOUSE, "first-submission", one)
+        first = await submit(TOKEN_HOUSE, "first-submission", one, approval_ttl_seconds=86_400)
         second = await submit(TOKEN_A, "second-submission", two)
         first_id = request_id_in(first["structuredContent"]["approval_url"])
         second_id = request_id_in(second["structuredContent"]["approval_url"])
+        assert (await page.view(first_id))[1]["expires"] == staged_expiry["first-client"]
         for identifier, name, args in ((first_id, "first-client", one), (second_id, "second-client", two)):
             status, request = await page.view(identifier)
             assert status == 200 and request["approvers"] == ["person_b"]
