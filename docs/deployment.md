@@ -297,8 +297,14 @@ docker compose run --rm admin approval enroll person_a
 
 **一次审批**：调用 `gateway_call_tool` 时，为这次操作生成一个 `idempotency_key`（如 UUID）。审批人核对
 `approval_url` 中的参数并用 Passkey 批准，Gateway 自动执行一次。用同一个 key 查询状态和结果。
+发起新审批时，可在 `gateway_call_tool` 的顶层传 `approval_ttl_seconds`，单位为秒。
+比如 Gmail 或 iCloud 归档可传 `86400`，等候批准 24 小时。省略时沿用 `approvals.request_ttl_seconds`，默认 1 小时。
+自选时长至少 60 秒。网关进程用 `AGW_APPROVAL_TTL_MAX_SECONDS` 环境变量设置上限，缺省为 86400 秒。
+用 Docker Compose 部署时，在 `services.gateway.environment` 下添加 `AGW_APPROVAL_TTL_MAX_SECONDS: "172800"`，可将上限设为 48 小时。
+工具列表公布当前上限。超出上限的新请求会报错。改上限或以原 key 重试时，已有审批沿用原截止时间。
+依赖暂存 OAuth 凭据的申请中，如果显式指定时长，候批截止时间最晚为暂存凭据的到期时间。
 提交和查询都可用 `wait_seconds` 限制等待时间；默认最多等 20 秒。`background: true` 立即返回。
-原始结果最多在内存中保留 10 分钟，状态可跨重启查询。
+原始结果最多在内存中保留 10 分钟。已执行请求的状态和操作键从执行完成起保留 `audit.retention_days` 天，可跨重启查询。
 支持 MCP Tasks 和 URL elicitation 的客户端也可以跟踪原调用。遇到响应超时，继续使用原 key；
 如果执行状态未知，先核对上游。
 

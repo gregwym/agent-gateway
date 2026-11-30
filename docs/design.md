@@ -363,7 +363,8 @@ Agent 收到后再用这条连接的读取工具读信，所以凭据仍然只�
 
 | 项 | 值 |
 |---|---|
-| 待审批请求的有效期 | `request_ttl_seconds`，默认 1 小时；按创建时的设置记录到期时间，修改后只影响新请求 |
+| 待审批请求的有效期 | `gateway_call_tool.approval_ttl_seconds` 可逐笔设置；省略用 `request_ttl_seconds`，默认 1 小时。创建时保存截止时间。 |
+| 逐笔设置的时长范围 | 至少 60 秒。上限由 `AGW_APPROVAL_TTL_MAX_SECONDS` 设置，默认 86400 秒。 |
 | 批准后开始执行的期限 | `grant_ttl_seconds`，默认 10 分钟；领取一次即失效 |
 | 被拒绝后 | 拒绝后的 `request_ttl_seconds` 内，同一次调用直接回答「已被拒绝」，不产生新的请求 |
 | 撤回 | 已批准未使用的请求可以在页面上用 Passkey 撤回，或由管理员 `agw approval cancel` |

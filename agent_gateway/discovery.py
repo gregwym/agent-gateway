@@ -8,6 +8,7 @@ import mcp_types as types
 
 from .admin_config import kind_of, mailbox_metadata
 from .approval_dispatch import BACKGROUND_PROPERTY, KEY_PROPERTY, SUBMIT_FIELDS, WAIT_PROPERTY
+from .config import MIN_APPROVAL_TTL_SECONDS
 from .web_catalog import DESCRIPTIONS
 from .web_profiles import connection_origins
 
@@ -61,6 +62,10 @@ TOOLS = [
                       "background": BACKGROUND_PROPERTY,
                       "variant": text("Optional variant ID from gateway_search_connections.", 64),
                       "idempotency_key": KEY_PROPERTY,
+                      "approval_ttl_seconds": {
+                          "type": "integer", "minimum": MIN_APPROVAL_TTL_SECONDS,
+                          "description": "Seconds to wait for a new Passkey approval. Omit to use the gateway default.",
+                      },
                       "wait_seconds": WAIT_PROPERTY}, ("idempotency_key",)),
             "oneOf": [
                 {"required": ["tool", "connection", "arguments"]},
@@ -71,6 +76,12 @@ TOOLS = [
     ),
 ]
 BY_NAME = {tool.name: tool for tool in TOOLS}
+
+
+def broker_tool(approval_ttl_max_seconds: int) -> types.Tool:
+    tool = BY_NAME[CALL_TOOL].model_copy(deep=True)
+    tool.input_schema["properties"]["approval_ttl_seconds"]["maximum"] = approval_ttl_max_seconds
+    return tool
 
 
 def shared_name(route):

@@ -216,7 +216,7 @@ class Provisioning:
             raise Refused("not_found", 404)
         if row["config"] != {key: args[key] for key in ("kind", "id", "issuer", "prepared")}:
             raise Refused("proposal_changed", 409)
-        return row, self.staged(row, args["staged_version"])
+        return row, self.staged_record(row, args["staged_version"])
 
     def link_submission(self, args, request_id):
         row = self.require(args["proposal"])
@@ -226,9 +226,9 @@ class Provisioning:
             self.save_row(row)
 
     def install_oauth(self, client, args):
-        row, credentials = self.checked_oauth(client, args)
+        row, staged = self.checked_oauth(client, args)
         identifier = row["config"]["id"]
-        details = credentials | {"issuer": row["config"]["issuer"]}
+        details = staged["value"] | {"issuer": row["config"]["issuer"]}
         controller = self.controller
         state = controller.store.candidate()
         clients = state.setdefault("oauth_clients", {})
@@ -375,11 +375,14 @@ class Provisioning:
         self.controller.runtime.gateway.audit.write("configuration_credentials_staged", detail=row["id"])
         return {"version": version, "expires_at": record["expires_at"]}
 
-    def staged(self, row, version):
+    def staged_record(self, row, version):
         record = self.intake_record(row)
         if not record or "version" not in record or record["version"] != version:
             raise Refused("proposal_credentials_changed", 409)
-        return record["value"]
+        return record
+
+    def staged(self, row, version):
+        return self.staged_record(row, version)["value"]
 
     def finish_intake(self, row):
         try:
@@ -497,7 +500,9 @@ class ConfigConnection:
             args = self.provisioning.validate(gateway, client_id, args)
             if "proposal" in args:
                 client = next(c for c in gateway.cfg.clients if c.id == client_id)
-                _, staged = self.provisioning.checked_oauth(client, args)
+                _, record = self.provisioning.checked_oauth(client, args)
+                staged = record["value"]
+                args["_oauth_expires_at"] = record["expires_at"]
                 args["_oauth_review"] = {"oauth_client": {
                     "id": args["id"], "issuer": args["issuer"], "client_id": staged["client_id"],
                     "auth_method": staged["auth_method"], "staged_version": args["staged_version"],
@@ -511,7 +516,8 @@ class ConfigConnection:
             if name == READ:
                 value = self.provisioning.read(gateway, client)
             elif name == PROPOSE:
-                args = {k: v for k, v in arguments.items() if k not in ("_calling_agent", "_oauth_review")}
+                args = {k: v for k, v in arguments.items()
+                        if k not in ("_calling_agent", "_oauth_review", "_oauth_expires_at")}
                 if "proposal" in args:
                     value = self.provisioning.install_oauth(client, args)
                 else:

@@ -23,7 +23,7 @@ WATCH_VALIDATOR = Draft202012Validator({
                                      "background": BACKGROUND_PROPERTY},
     "required": ["idempotency_key"], "additionalProperties": False,
 })
-SUBMIT_FIELDS = {"tool", "connection", "arguments", "variant"}
+SUBMIT_FIELDS = {"tool", "connection", "arguments", "variant", "approval_ttl_seconds"}
 ACTIVE = {"queued", "pending", "approved", "running"}
 RESULT_TTL = 600
 RESULT_LIMIT = 16 * 1024 * 1024

@@ -11,6 +11,7 @@ import hashlib
 import ipaddress
 import os
 import re
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Literal
@@ -26,6 +27,8 @@ NAME = r"^[a-z][a-z0-9_-]{0,47}$"
 # Deliberately narrower than what MCP allows: no dots, so names survive every client.
 TOOL_NAME = r"^[A-Za-z][A-Za-z0-9_-]{0,63}$"
 ENV_NAME = r"^[A-Za-z_][A-Za-z0-9_]*$"
+MIN_APPROVAL_TTL_SECONDS = 60
+DEFAULT_APPROVAL_TTL_MAX_SECONDS = 86_400
 
 Effect = Literal["allow", "deny", "approval_required"]
 
@@ -48,6 +51,19 @@ def is_mail_send(conn, tool):
 
 class ConfigError(Exception):
     """The configuration is invalid. The message never contains secret values."""
+
+
+def approval_ttl_max_from_env() -> int:
+    name = "AGW_APPROVAL_TTL_MAX_SECONDS"
+    value = os.environ.get(name)
+    if not value:
+        return DEFAULT_APPROVAL_TTL_MAX_SECONDS
+    # The approval page displays the Unix expiry as a JavaScript Date.
+    latest_expiry = 8_640_000_000_000
+    limit = int(value) if re.fullmatch(r"[0-9]{1,13}", value) else 0
+    if not MIN_APPROVAL_TTL_SECONDS <= limit <= latest_expiry - int(time.time()):
+        raise ConfigError(f"{name} must be a supported whole number of seconds (at least {MIN_APPROVAL_TTL_SECONDS})")
+    return limit
 
 
 class _Model(BaseModel):
@@ -85,7 +101,7 @@ class ApprovalsCfg(_Model):
     # bound to this hostname by the browser, so changing it later means enrolling again.
     origin: str
     store: Path
-    request_ttl_seconds: int = Field(3_600, ge=60, le=86_400)  # how long a request waits for a decision
+    request_ttl_seconds: int = Field(3_600, ge=MIN_APPROVAL_TTL_SECONDS, le=86_400)
     grant_ttl_seconds: int = Field(600, ge=30, le=3_600)  # how long an approved call may be used, once
 
     @model_validator(mode="after")
