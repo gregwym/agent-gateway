@@ -84,8 +84,9 @@ owner 表示账号归属，approver 表示审批权，两者独立。一个 Agen
 resource 用 `pin` / `allow_values` 表达（同一个上游工具可以用不同的暴露名、不同的 pin 暴露多次）。
 
 默认仍是 YAML + 重启。显式配置 `admin` 后，`/admin/` 提供 Passkey 管理员会话和受保护的管理 API。
-管理员由主机配置的 `admin.owner` 指定，普通群组成员、MCP Token、Tailscale 可达性都不授予管理角色。
-SQLite 保存审批、公钥和管理员会话；`admin.enc` 加密保存网页修改的配置、凭据和工具锁。
+首次管理权限由主机生成的私密设置链接授予。管理员用这条链接选名字并登记自己的 Passkey。
+SQLite 保存审批、公钥和管理员会话。`admin.enc` 加密保存管理员 ID、网页修改的配置、凭据和工具锁。
+旧安装沿用 YAML 中的 `admin.owner`，管理员在网页改名后使用保存的新 ID。
 Agent 可通过 MCP 发起操作审批。成员的通行密钥注册链接由管理员在后台签发。
 
 ### 模块

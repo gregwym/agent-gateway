@@ -94,6 +94,8 @@ async def rename(cfg_path, cfg, secrets, args):
     else:
         if not admin_rename.identity(state["config"], section, old, new):
             return {"id": new}
+        if section == "members" and old == current.admin.owner:
+            state["admin_owner"] = new
         old_mail = None
         sidecars = [c for c in current.connections if c.socket and c.owner == old]
         if sidecars and (not args.sidecar_dir or not Path(args.sidecar_dir).is_dir()):

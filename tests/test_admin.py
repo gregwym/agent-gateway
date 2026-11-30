@@ -29,6 +29,14 @@ async def web_gateway(tmp_path, *, path=None, port=None):
             yield gw, http, origin, path
 
 
+async def prepare_empty_admin(tmp_path, port):
+    raw = approval_config(origin=f"http://localhost:{port}")
+    raw["admin"] = {"state": "admin.enc"}
+    for field in ("principals", "shared", "clients", "connections", "policy"):
+        raw[field] = []
+    return await prepare(tmp_path, raw, lock=False)
+
+
 async def login(http, key, origin, action="login", code=""):
     start = await http.post('/admin/api/auth/begin', json={"action": action, "code": code})
     assert start.status_code == 200, start.text
@@ -226,6 +234,79 @@ async def test_setup_race_user_verification_and_session_revocation(tmp_path):
         assert len((await state(http))['passkeys']) == 1
         gw.gateway.approver.forget_passkey(keys[1].id.hex())
         assert (await http.get('/admin/api/state')).status_code == 401
+
+
+async def test_first_setup_binds_name_and_reuses_the_key_after_a_failed_save(tmp_path, monkeypatch):
+    port = free_port()
+    path = await prepare_empty_admin(tmp_path, port)
+    link = tmp_path / 'admin-setup-link'
+    key = Authenticator()
+    async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, _):
+        assert (await http.get('/admin/api/status')).json() == {
+            'initialized': False, 'authenticated': False, 'needs_owner': True,
+        }
+        assert not gw.app.state.admin.runtime.gateway.cfg.connections
+        code = link.read_text().split('#setup=')[1].strip()
+
+        async def start(name, token=code):
+            return await http.post('/admin/api/auth/begin', json={'action': 'setup', 'code': token, 'owner': name})
+
+        assert (await start('Invalid Name', 'wrong')).status_code == 403
+        assert (await start('Invalid Name')).json()['error'] == 'invalid_member_name'
+        assert (await start('household')).json()['error'] == 'duplicate_member'
+        ceremony = (await start('first-admin')).json()
+        other = (await start('second-admin')).json()
+        store = gw.app.state.admin.store
+        save = store.save
+
+        def fail_final(state):
+            if 'admin_owner' in state:
+                raise OSError('simulated interruption after credentials commit')
+            save(state)
+
+        monkeypatch.setattr(store, 'save', fail_final)
+        result = await http.post('/admin/api/auth/finish', json={
+            'ceremony_id': ceremony['ceremony_id'], 'response': key.response(ceremony, origin=origin),
+        })
+        assert result.status_code == 500
+        assert store.state['pending_admin_setup']['owner'] == 'first-admin'
+        assert (await http.post('/admin/api/auth/finish', json={
+            'ceremony_id': other['ceremony_id'], 'response': Authenticator().response(other, origin=origin),
+        })).status_code == 403
+        assert (await start('another-admin')).status_code == 403
+        assert (await http.get('/admin/api/state')).status_code == 401
+
+    async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, _):
+        assert not link.exists()
+        assert 'pending_admin_setup' not in gw.app.state.admin.store.state
+        await login(http, key, origin)
+        assert (await state(http))['owner'] == 'first-admin'
+        assert key.user_handle == b'first-admin'
+
+
+async def test_first_setup_can_retry_if_interrupted_before_the_key_commits(tmp_path):
+    port = free_port()
+    path = await prepare_empty_admin(tmp_path, port)
+    link = tmp_path / 'admin-setup-link'
+    async with web_gateway(tmp_path, path=path, port=port) as (gw, _, _, _):
+        original = link.read_text()
+        store = gw.app.state.admin.store
+        store.save(dict(store.state, pending_admin_setup={'owner': 'abandoned', 'key': Authenticator().id.hex()}))
+
+    async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, _):
+        assert link.read_text() == original
+        assert 'pending_admin_setup' not in gw.app.state.admin.store.state
+        start = await http.post('/admin/api/auth/begin', json={
+            'action': 'setup', 'code': original.split('#setup=')[1].strip(), 'owner': 'first-admin',
+        })
+        assert start.status_code == 200, start.text
+        ceremony = start.json()
+        done = await http.post('/admin/api/auth/finish', json={
+            'ceremony_id': ceremony['ceremony_id'], 'response': Authenticator().response(ceremony, origin=origin),
+        })
+        assert done.status_code == 200, done.text
+        assert (await state(http))['owner'] == 'first-admin'
+        assert not link.exists()
 
 
 async def test_failed_save_is_atomic_and_configuration_change_invalidates_approvals(tmp_path, monkeypatch):

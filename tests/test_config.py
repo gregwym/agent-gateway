@@ -33,17 +33,18 @@ def test_unknown_keys_are_rejected_everywhere(tmp_path):
     rejected(tmp_path, lambda raw: raw["server"].update(debug=True) if "server" in raw else raw.update(server={"debug": True}))
 
 
-def test_web_admin_requires_host_assigned_owner_and_encrypted_state(tmp_path):
+def test_web_admin_accepts_an_empty_first_run_and_requires_encrypted_state(tmp_path):
     from pathlib import Path
     import yaml
     raw = yaml.safe_load((Path(__file__).resolve().parent.parent / 'deploy/gateway.web.example.yaml').read_text())
     target = tmp_path / 'gateway.yaml'
     target.write_text(yaml.safe_dump(raw))
     cfg = load_config(target)
-    assert cfg.admin.owner == 'person_a'
-    assert not cfg.clients and not cfg.connections
+    assert cfg.admin.owner is None
+    assert not cfg.principals and not cfg.clients and not cfg.connections
     assert cfg.admin.state == tmp_path.parent / 'state/admin.enc'
-    for changes in ({'admin':{'owner':'household','state':'admin.enc'}},
+    for changes in ({'admin':{'owner':'household','state':'admin.enc'},
+                     'principals':['household'], 'shared':['household']},
                     {'admin':{'owner':'unknown','state':'admin.enc'}},
                     {'approvals':None}, {'secrets':None}):
         target.write_text(yaml.safe_dump({**raw, **changes}))

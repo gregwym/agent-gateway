@@ -69,8 +69,9 @@ class AdminController:
     def __init__(self, runtime):
         self.runtime = runtime
         self.store = ManagedStore(runtime.gateway)
-        self.auth = AdminAuth(runtime.gateway.cfg, runtime.gateway.approver)
+        self.auth = AdminAuth(self.store, runtime.gateway.approver)
         admin_rename.recover_passkey_rename(self.store, self.auth.approver)
+        self.auth.recover_setup()
         self.auth.approver.user_handle = self._user_handle
         self.mutex = anyio.Lock()
         self.drafts = {}
@@ -90,6 +91,28 @@ class AdminController:
         runtime.gateway = self._gateway(self.store.state)
         if not self.auth.initialized():
             self.auth.setup_link()
+
+    async def _initialize_admin(self, owner, key, register):
+        state, reports = self.store.initial_admin(owner)
+        gateway = self._gateway(state)
+        previous = self.store.state
+        staged = dict(previous, pending_admin_setup={"owner": owner, "key": key.hex()})
+
+        def persist():
+            # Publish the new owner only after SQLite commits the key and consumes the link.
+            try:
+                register(lambda: self.store.save(staged))
+            except Exception:
+                if self.store.state is staged:
+                    self.store.save(previous)
+                raise
+            self.store.save(state)
+            self.store.catalog_updates = reports
+
+        try:
+            await self.runtime.replace(gateway, persist)
+        except TimeoutError:
+            raise Refused("active_calls_busy", 409) from None
 
     def _user_handle(self, credential):
         return self.store.state.get("passkey_user_handles", {}).get(
@@ -190,7 +213,7 @@ class AdminController:
                 self.oauth.activate(refs)
                 if renaming and renaming[0] == "members":
                     admin_rename.save_member_rename(self.store, self.auth.approver, state, *renaming[1:],
-                                                    administrator=renaming[1] == self.auth.owner)
+                                                    administrator=renaming[1] == self.runtime.gateway.cfg.admin.owner)
                 else:
                     self.store.save(state)
             except Exception:
@@ -764,10 +787,13 @@ class AdminController:
             old, new = body["id"], body["name"]
             if not admin_rename.identity(raw, section, old, new):
                 return {"revision": state["revision"], "id": old}
-            if old == self.auth.owner or any(c.socket and c.owner == old for c in self.runtime.gateway.cfg.connections):
+            if any(c.socket and c.owner == old for c in self.runtime.gateway.cfg.connections):
                 raise Refused("rename_requires_host", 409)
+            administrator = section == "members" and old == self.auth.owner
+            if administrator:
+                state["admin_owner"] = new
             result = await self._commit(state, operation, renaming=(section, old, new))
-            return {**result, "id": new}
+            return {**result, "id": new, **({"sign_in_required": True} if administrator else {})}
         if operation in {"connections/save", "connections/preview", "connections/rename", "connections/remove"}:
             existing = next((c for c in self.runtime.gateway.cfg.connections if c.id == body.get("id")), None)
             if body.get("kind") == "gateway_config" or (existing and kind_of(existing) == "gateway_config"):
@@ -1101,7 +1127,10 @@ class AdminController:
                             session = self.auth.session(token)
                             return _json({"initialized": True, "authenticated": True, "csrf": session["csrf"]}, 200)
                         except Refused:
-                            return _json({"initialized": self.auth.initialized(), "authenticated": False}, 200)
+                            status = {"initialized": self.auth.initialized(), "authenticated": False}
+                            if not status["initialized"] and self.auth.owner is None:
+                                status["needs_owner"] = True
+                            return _json(status, 200)
                     self.auth.session(token)
                     if operation == "state":
                         async with self.editing():
@@ -1123,9 +1152,11 @@ class AdminController:
                 except ValueError:
                     raise Refused("invalid_argument", 400) from None
                 if operation == "auth/begin":
-                    return _json(self.auth.begin(body.get("action"), body.get("code", "")), 200)
+                    return _json(self.auth.begin(body.get("action"), body.get("code", ""), body.get("owner")), 200)
                 if operation == "auth/finish":
-                    token, csrf = self.auth.finish(str(body.get("ceremony_id")), body.get("response"))
+                    async with self.editing():
+                        token, csrf = await self.auth.finish(
+                            str(body.get("ceremony_id")), body.get("response"), self._initialize_admin)
                     response = _json({"csrf": csrf}, 200)
                     response.set_cookie(cookie_name, token, max_age=self.store.base.admin.session_seconds,
                                         httponly=True, secure=secure, samesite="strict", path=cookie_path)
@@ -1170,7 +1201,16 @@ class AdminController:
                         proof = body.pop("confirmation")
                         self.auth.confirm(session, operation, body, revision, proof)
                     if not browser_control:
-                        return _json(await self.operate(operation, body, session), 200)
+                        result = await self.operate(operation, body, session)
+                        if operation != "members/rename" or not result.get("sign_in_required"):
+                            return _json(result, 200)
+                if not browser_control:
+                    # Close any active browser flow after releasing the admin lock.
+                    if self.website_login.flow:
+                        await self.website_login.expire(logout=self.website_login.flow["session"])
+                    response = _json(result, 200)
+                    response.delete_cookie(cookie_name, path=cookie_path, secure=secure, httponly=True, samesite="strict")
+                    return response
                 # Browser calls may save the session under the admin mutex.
                 # Do not hold that mutex while acquiring the browser lock.
                 if operation == "web-login/terminate":

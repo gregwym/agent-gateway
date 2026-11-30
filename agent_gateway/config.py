@@ -158,9 +158,9 @@ class MemberCfg(_Model):
 
 
 class AdminCfg(_Model):
-    """Opt-in web administration; the host assigns the administrator identity."""
+    """Opt-in web administration with an optional legacy administrator ID."""
 
-    owner: str = Field(pattern=NAME)
+    owner: str | None = Field(None, pattern=NAME)
     state: Path
     plugins_dir: Path | None = None
     session_seconds: int = Field(1800, ge=60, le=3600)
@@ -390,7 +390,7 @@ class Config(_Model):
     approvals: ApprovalsCfg | None = None
     admin: AdminCfg | None = None
     lock_file: Path = Path("tools.lock.json")
-    principals: list[str] = Field(default_factory=list, min_length=1)
+    principals: list[str] = Field(default_factory=list)
     # Principals whose accounts are meant to be shared, e.g. `household`.
     shared: list[str] = []
     households: list[HouseholdCfg] = []
@@ -412,6 +412,8 @@ class Config(_Model):
 
     @model_validator(mode="after")
     def _check(self) -> Config:
+        if not self.principals and (not self.admin or self.admin.owner is not None):
+            raise ValueError("at least one principal is required")
         for principal in self.principals:
             if not _matches(NAME, principal):
                 raise ValueError(f"invalid principal name {principal!r}")
@@ -430,7 +432,7 @@ class Config(_Model):
         if self.admin:
             if not self.approvals or not self.secrets:
                 raise ValueError("admin requires approvals and an encrypted secrets store")
-            if self.admin.owner not in known or self.admin.owner in self.shared:
+            if self.admin.owner is not None and (self.admin.owner not in known or self.admin.owner in self.shared):
                 raise ValueError("admin.owner must name a non-shared principal")
         for name in self.shared:
             if name not in known:

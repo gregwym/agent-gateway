@@ -1,5 +1,5 @@
-# Empty first-run configuration for browser onboarding. Change the HTTPS origin
-# and administrator identity before publishing it. The defaults allow local trials.
+# Empty first-run configuration for browser onboarding. Set the HTTPS origin
+# before publishing it. Choose the administrator ID during browser setup.
 server:
   host: 127.0.0.1
   port: 8080
@@ -14,10 +14,7 @@ approvals:
   origin: http://localhost:8080
   store: ../state/approvals.sqlite
 admin:
-  owner: person_a
   state: ../state/admin.enc
-principals: [person_a, household]
-shared: [household]
 clients: []
 connections: []
 policy: []

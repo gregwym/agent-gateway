@@ -83,9 +83,7 @@ class ManagedStore:
         self.base_secrets = dict(gateway.secrets)
         self.base_lock = gateway.lock
         self.file = EncryptedFileStore(self.base.admin.state, self.base.secrets.key_file)
-        self.state = {"revision": 0, "config": {}, "secrets": {}, "locks": {}}
-        if "state" in self.file.names():
-            self.state = json.loads(self.file.get("state"))
+        self.state = self.read()
         # Fail closed on a malformed/corrupt state file, including tool locks.
         self.effective(self.state)
         self.state, self.catalog_updates = self.reconcile(self.upgrade(self.state))
@@ -97,7 +95,7 @@ class ManagedStore:
     def reconcile(self, state):
         from .catalog_sync import sync_catalog
         cfg, lock, values = self.effective(state)
-        if not any(kind_of(conn) == "gateway_config" for conn in cfg.connections):
+        if cfg.admin.owner is not None and not any(kind_of(conn) == "gateway_config" for conn in cfg.connections):
             name, suffix = "gateway_config", 1
             occupied = {conn.id for conn in cfg.connections}
             while name in occupied:
@@ -160,6 +158,7 @@ class ManagedStore:
         if set(state["config"]) - set(SECTIONS):
             raise ValueError("managed state contains host-only settings")
         raw.update(state["config"])
+        raw["admin"]["owner"] = self.admin_owner(state)
         cfg = Config.model_validate(raw)
         entries = copy.deepcopy(self.base_lock.entries)
         for connection, definitions in state["locks"].items():
@@ -172,6 +171,26 @@ class ManagedStore:
             if conn.secret_names() - values.keys():
                 raise ValueError("managed configuration references missing credentials")
         return cfg, Lock(entries), values
+
+    def read(self):
+        if "state" in self.file.names():
+            return json.loads(self.file.get("state"))
+        return {"revision": 0, "config": {}, "secrets": {}, "locks": {}}
+
+    def admin_owner(self, state):
+        owner = state.get("admin_owner", self.base.admin.owner)
+        if "admin_owner" in state and not isinstance(owner, str):
+            raise ValueError("invalid managed administrator ID")
+        return owner
+
+    def initial_admin(self, owner):
+        state = self.candidate()
+        raw = state["config"]
+        raw["principals"].append(owner)
+        raw["members"].append({"id": owner, "household": raw["households"][0]["id"]})
+        state["admin_owner"] = owner
+        state.pop("pending_admin_setup", None)
+        return self.reconcile(state)
 
     def candidate(self):
         state = copy.deepcopy(self.state)
