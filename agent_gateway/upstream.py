@@ -28,6 +28,7 @@ from mcp.client.streamable_http import streamable_http_client
 from . import __version__, sidecar
 from .audit import Audit
 from .config import ConnectionCfg
+from .google_confirmation import GoogleForm, form_transport, supported
 from .lock import Lock, definition_of, digest_of
 
 logger = logging.getLogger("agent_gateway")
@@ -104,22 +105,33 @@ async def open_client(conn: ConnectionCfg, secrets: dict[str, str], oauth=None, 
         if conn.bearer_secret:
             headers["Authorization"] = f"Bearer {secrets[conn.bearer_secret]}"
         assert conn.url is not None
+        google = supported(conn)
+
         async def diagnose(response):
             # Preserve HTTP causes before the SDK turns a failed POST into a
             # generic JSON-RPC error. OAuth must first handle its own challenges.
             if response.request.method == "POST" and response.status_code >= 400:
                 response.raise_for_status()
+
+        async def require_same_endpoint(response):
+            if response.is_redirect and str(response.request.url) == conn.url:
+                response.raise_for_status()
+
+        response_hooks = [] if auth or conn.oauth_ref else [diagnose]
+        if google:
+            response_hooks.append(require_same_endpoint)
         # trust_env=False: proxy variables must not be able to reroute credentialed traffic.
         # Redirects: the SDK transport follows them only within the configured origin.
         async with http_client(
             headers=headers,
-            event_hooks=None if auth or conn.oauth_ref else {"response": [diagnose]},
+            event_hooks={"response": response_hooks},
             auth=auth or (oauth.auth(conn) if conn.oauth_ref and oauth else None),
             timeout=httpx2.Timeout(30.0, read=conn.timeout_seconds + 30.0),
             trust_env=False,
             follow_redirects=False,
         ) as http:
-            async with _client(conn, streamable_http_client(conn.url, http_client=http)) as client:
+            transport = streamable_http_client(conn.url, http_client=http)
+            async with _client(conn, form_transport(transport) if google else transport) as client:
                 yield client
 
 
@@ -217,7 +229,8 @@ class Upstream:
                 logger.warning("upstream %s: tool %s blocked (%s)", self.conn.id, name, reason)
         self.blocked = blocked
 
-    async def call(self, upstream_tool: str, arguments: dict[str, Any]) -> types.CallToolResult:
+    async def call(self, upstream_tool: str, arguments: dict[str, Any], *, continuation=None
+                   ) -> types.CallToolResult | GoogleForm:
         client = self._client
         if client is None and self._connecting:
             settled = self._settled
@@ -235,7 +248,20 @@ class Upstream:
         try:
             async with self._limiter:
                 with anyio.fail_after(timeout + 5):
-                    return await client.call_tool(upstream_tool, arguments, read_timeout_seconds=timeout)
+                    if not supported(self.conn):
+                        return await client.call_tool(upstream_tool, arguments, read_timeout_seconds=timeout)
+                    result = await client.session.call_tool(
+                        upstream_tool, arguments, read_timeout_seconds=timeout, allow_input_required=True,
+                        request_state=continuation["request_state"] if continuation else None,
+                        input_responses=GoogleForm.response(continuation["action"]) if continuation else None,
+                    )
+                    if isinstance(result, types.InputRequiredResult):
+                        if continuation:
+                            raise UpstreamError("google_confirmation_repeated", "Google requested another confirmation. The decision was not reused.")
+                        return GoogleForm.from_result(result)
+                    return result
+        except UpstreamError:
+            raise
         except MCPError as exc:
             if exc.code == types.CONNECTION_CLOSED:
                 self._broken.set()

@@ -19,10 +19,10 @@ pytestmark = [pytest.mark.anyio, pytest.mark.browser]
 
 
 @asynccontextmanager
-async def approval_browser(tmp_path, locale="en-US"):
+async def approval_browser(tmp_path, locale="en-US", *, config=approval_config):
     port = free_port()
     origin = f"http://localhost:{port}"
-    raw = approval_config(origin=origin)
+    raw = config(origin=origin)
     raw["policy"].append({
         "principals": ["person_a"], "connection": "notes-a", "tools": ["a_crash"],
         "effect": "approval_required",
@@ -214,3 +214,22 @@ async def test_admin_copies_new_member_registration_link(tmp_path, locale):
             await playwright.expect(card).to_contain_text(t("1 passkey(s) registered", "已注册 1 个通行密钥"))
         finally:
             await member_context.close()
+
+async def test_browser_google_confirmation_uses_the_existing_page(tmp_path, monkeypatch):
+    from test_workspace_form import Drive, PREVIEW, drive_config, query
+
+    drive = Drive(monkeypatch)
+    async with approval_browser(tmp_path, "zh-CN", config=drive_config) as (_, client, page, _origin, _):
+        arguments = {"fileId": "dedicated-browser-sample"}
+        initial = await client.call_tool("drive_trash", arguments)
+        pending = initial.structured_content
+        assert pending["status"] == "pending" and initial.is_error
+        await page.goto(pending["approval_url"])
+        await playwright.expect(page.locator("pre")).to_contain_text(arguments["fileId"])
+        await playwright.expect(page.locator("body")).not_to_contain_text(PREVIEW)
+        await playwright.expect(page.get_by_role("button")).to_have_count(2)
+        await page.get_by_role("button", name="用通行密钥允许一次").click()
+        await playwright.expect(page.locator("h1")).to_have_text("已完成")
+        result = await query(client, pending["idempotency_key"], 5)
+        assert result.structured_content["status"] == "succeeded"
+        assert len(drive.calls) == 2 and drive.trashed == {arguments["fileId"]}

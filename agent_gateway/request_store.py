@@ -10,6 +10,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from cryptography.fernet import InvalidToken
+
 from .approval import ApprovalRequest, canonical
 from .credentials import key_cipher
 
@@ -27,6 +29,11 @@ CREATE TABLE IF NOT EXISTS dispatch (
     id TEXT PRIMARY KEY, revision TEXT NOT NULL, client_token_sha256 TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS task_state (
     id TEXT PRIMARY KEY, link_accepted INTEGER, finished INTEGER);
+CREATE TABLE IF NOT EXISTS google_confirmations (
+    id TEXT PRIMARY KEY, sealed BLOB NOT NULL);
+CREATE TRIGGER IF NOT EXISTS drop_google_confirmation
+    AFTER UPDATE OF status ON requests WHEN NEW.status NOT IN ('pending','approved')
+    BEGIN DELETE FROM google_confirmations WHERE id=NEW.id; END;
 CREATE TABLE IF NOT EXISTS request_keys (
     client TEXT NOT NULL, key_hash TEXT NOT NULL, input_hash TEXT NOT NULL,
     request_id TEXT NOT NULL UNIQUE, PRIMARY KEY (client, key_hash));
@@ -179,9 +186,17 @@ class RequestStore:
                    (request.client_id, key.digest, key.input_digest, request_id))
 
     def dispatch_queue(self, limit):
+        now = self._clock()
         with self._db(write=False) as db:
-            return [r["id"] for r in db.execute(
-                "SELECT r.id FROM requests r JOIN dispatch d ON r.id=d.id WHERE r.status IN ('approved','queued') AND r.expires>? ORDER BY coalesce(r.decided, r.created), r.rowid LIMIT ?", (self._clock(), limit))]
+            queued = [r["id"] for r in db.execute(
+                "SELECT r.id FROM requests r JOIN dispatch d ON r.id=d.id WHERE r.status IN ('approved','queued') AND r.expires>? ORDER BY coalesce(r.decided, r.created), r.rowid LIMIT ?", (now, limit))]
+            expired_confirmation = db.execute(
+                "SELECT 1 FROM google_confirmations g JOIN requests r ON r.id=g.id WHERE r.expires<=? LIMIT 1",
+                (now,)).fetchone()
+        if expired_confirmation:
+            with self._db() as db:
+                self._sweep(db, now)
+        return queued
 
     def recover_dispatch(self):
         # A process that disappeared after claiming an operation may already have
@@ -192,6 +207,24 @@ class RequestStore:
     def _approved_key_is_active(self, db, row):
         return False  # Only a Passkey store can accept an approved operation.
 
+    def _google_confirmation(self, db, row):
+        entry = db.execute("SELECT sealed FROM google_confirmations WHERE id=?", (row["id"],)).fetchone()
+        if not entry:
+            return None
+        if self._cipher is None:
+            raise ValueError("Google confirmation key unavailable")
+        data = json.loads(self._cipher.decrypt(entry["sealed"]))
+        if data["id"] != row["id"] or data["binding"] != row["binding"]:
+            raise ValueError("Google confirmation belongs to a different request")
+        return data
+
+    def _save_google_confirmation(self, db, data):
+        db.execute(
+            "INSERT INTO google_confirmations (id, sealed) VALUES (?,?)"
+            " ON CONFLICT(id) DO UPDATE SET sealed=excluded.sealed",
+            (data["id"], self._cipher.encrypt(canonical(data))),
+        )
+
     def claim_dispatch(self, request_id):
         now = self._clock()
         with self._db() as db:
@@ -201,10 +234,19 @@ class RequestStore:
             if row["status"] == "approved" and not self._approved_key_is_active(db, row):
                 db.execute("UPDATE requests SET status='cancelled', outcome='approver_key_revoked', arguments=NULL, preview=NULL WHERE id=?", (request_id,))
                 return None
+            try:
+                confirmation = self._google_confirmation(db, row)
+            except (InvalidToken, ValueError):
+                db.execute("UPDATE requests SET status='cancelled', outcome='configuration_changed', arguments=NULL,"
+                           " preview=NULL WHERE id=?", (request_id,))
+                return None
             db.execute("UPDATE requests SET status='used', used=?, arguments=NULL, preview=NULL WHERE id=?", (now, request_id))
+            claimed = dict(row)
             if row["arguments"] is not None:
-                return dict(row) | {"arguments": self._decode_arguments(row)}
-            return dict(row)
+                claimed["arguments"] = self._decode_arguments(row)
+            if confirmation is not None:
+                claimed["google_confirmation"] = confirmation
+            return claimed
 
     @staticmethod
     def _dispatch_row(db, request_id):
