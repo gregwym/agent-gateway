@@ -11,6 +11,7 @@ from jsonschema import Draft202012Validator
 from mcp import MCPError
 
 from .auth import caller_of
+from .google_confirmation import supported as google_confirmation_supported
 
 KEY_PROPERTY = {"type": "string", "pattern": r"^[A-Za-z0-9._~-]{1,128}$",
                 "description": "Use a new UUID for each operation. Reuse it on retries and when checking the result."}
@@ -108,7 +109,8 @@ class ApprovalDispatcher:
                 result, outcome = await gw.run_dispatched(row)
                 if result is not None:
                     self._remember(request_id, result)
-                await self.store.finished(request_id, outcome)
+                if outcome is not None:
+                    await self.store.finished(request_id, outcome)
         except BaseException as exc:
             if isinstance(exc, Exception):
                 self.runtime.gateway.audit.write("approval_dispatch_error", approval=request_id, reason=type(exc).__name__)
@@ -154,7 +156,9 @@ class ApprovalDispatcher:
         needs_approval = row["approvers"] != "[]"
         if not needs_approval and not background:
             return WaitForResult(key)
-        if mcp_tasks.enabled(ctx) and (not needs_approval or mcp_tasks.url_enabled(ctx)):
+        upstream = gw.upstreams.get(row["connection"])
+        may_need_google_confirmation = upstream is not None and google_confirmation_supported(upstream.conn)
+        if mcp_tasks.enabled(ctx) and (mcp_tasks.url_enabled(ctx) or not (needs_approval or may_need_google_confirmation)):
             return mcp_tasks.created(self.store, request_id)
         return self._status(gw, request_id, row, key, message=message)
 
@@ -169,28 +173,30 @@ class ApprovalDispatcher:
         if status == "used":
             return ("running" if outcome is None else "succeeded" if outcome == "ok" else
                     "execution_unknown" if outcome == "execution_unknown" else
+                    "denied" if outcome == "google_denied" else
                     "cancelled" if outcome == "configuration_changed" else "failed")
         return status
 
     def _status(self, gw, request_id, row, key, *, message=None, raw=False):
         status, outcome = self._phase(row), row["outcome"]
         result = self.result_for(gw, request_id, row)
-        if raw and result is not None and status in ("succeeded", "failed"):
+        if raw and result is not None and status in ("succeeded", "failed", "denied"):
             return result
         data = {"idempotency_key": key, "status": status, **({"outcome": outcome} if outcome else {})}
         message = message or f"Operation: {status}."
         if status == "pending":
             data["approval_url"] = self.store._url(request_id)
             if data["approval_url"] not in message:
-                message += f" Share {data['approval_url']} with the approver. The Gateway runs it after Passkey approval."
+                people = " or ".join(self.store.identity_label(person) for person in json.loads(row["approvers"]))
+                message += f" Ask {people} to use their Passkey at {data['approval_url']}."
         if status in ACTIVE:
             message += " Call gateway_call_tool with only the same idempotency_key to get the result."
         if status == "execution_unknown":
             message += " The operation may already have run. Verify the upstream state before taking any further action."
-        if result is None and status in ("succeeded", "failed"):
+        if result is None and (status in ("succeeded", "failed") or outcome == "google_denied"):
             message += " The original output is no longer available."
         return response(data, message, result, error=status in ("denied", "failed", "execution_unknown")
-                        or (status in ACTIVE and row["approvers"] != "[]" and not raw))
+                        or (status in ACTIVE and row["approvers"] != "[]" and (not raw or status == "pending")))
 
     async def watch(self, request, args, *, raw=False):
         if not WATCH_VALIDATOR.is_valid(args):
@@ -204,6 +210,6 @@ class ApprovalDispatcher:
             row = self.store.dispatch_status(request_id) if request_id else None
             if not row:
                 raise MCPError(types.INVALID_PARAMS, "Unknown idempotency_key")
-            if self._phase(row) not in ACTIVE or time.monotonic() >= deadline:
+            if self._phase(row) not in ACTIVE or (raw and row["status"] == "pending") or time.monotonic() >= deadline:
                 return self._status(gw, request_id, row, key, raw=raw)
             await anyio.sleep(min(.1, max(0, deadline - time.monotonic())))

@@ -24,7 +24,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -46,12 +46,13 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from . import __version__
+from . import __version__, google_confirmation
 from .approval import NOT_EXECUTED, ApprovalRequest, Approver, DenyAllApprover, arguments_digest
 from .audit import Audit
 from .auth import StaticTokenVerifier, caller_of
 from .config import DEFAULT_APPROVAL_TTL_MAX_SECONDS, Config, ConnectionCfg, ToolCfg, is_mail_send
 from .credentials import Scrubber
+from .google_confirmation import GoogleForm
 from .lock import Lock
 from .policy import Policy
 from .upstream import Upstream, UpstreamError
@@ -162,8 +163,9 @@ def make_approver(cfg: Config, audit: Audit) -> Approver:
         return DenyAllApprover()
     from .passkey import PasskeyApprover  # imported only when used, so the core does not need WebAuthn
 
+    protects_requests = cfg.admin or any(google_confirmation.supported(conn) for conn in cfg.connections)
     return PasskeyApprover(cfg.approvals, audit, retention_days=cfg.audit.retention_days,
-                           protected_key_file=cfg.secrets.key_file if cfg.admin else None)
+                           protected_key_file=cfg.secrets.key_file if protects_requests else None)
 
 
 MAIL_EVENT_KINDS = ("gmail", "imap")  # bundled connectors that can report new mail (docs/design.md 7.8)
@@ -576,6 +578,18 @@ class Gateway:
             }),
         )
 
+    def _park_google_confirmation(self, route, request, form, upstream_arguments, *, request_id=None):
+        from .passkey import PasskeyApprover
+
+        if not isinstance(self.approver, PasskeyApprover):
+            return None
+        # The approval link can be opened by the Agent. It may only see arguments
+        # it supplied. The exact upstream values (including pins) are still bound.
+        visible = {name: value for name, value in request.arguments.items() if name not in route.tool.pin}
+        return self.approver.park_google_confirmation(
+            replace(request, arguments=visible), form, arguments_digest(upstream_arguments),
+            self.cfg.approvers_of(route.conn), request_id=request_id)
+
     async def _call(self, ctx, dispatcher, who, route, arguments, done, *, background=False, key=None, key_value=None,
                     approval_ttl_seconds: int | None = None):
         prepared = self._prepare_call(who.client_id, route, arguments, done)
@@ -595,12 +609,22 @@ class Gateway:
         config = self.upstreams[route.conn.id]
         review = (upstream_arguments.get("_oauth_review")
                   if route.tool.upstream == PROPOSE and isinstance(config, ConfigConnection) else None)
+        from .passkey import PasskeyApprover
         if effect != "approval_required" and key is None and review is None:
-            return await self._run(route, upstream_arguments, done, "ok")
+            result = await self._run(route, upstream_arguments, done, "ok",
+                                     allow_google_confirmation=isinstance(self.approver, PasskeyApprover))
+            if not isinstance(result, GoogleForm):
+                return result
+            client = next(c for c in self.cfg.clients if c.id == who.client_id)
+            request = self._approval_request(client, route, final_arguments, requires_approval=False)
+            job = self._park_google_confirmation(route, request, result, upstream_arguments)
+            if job is None:
+                done("deny", "google_confirmation_unavailable")
+                return _error(NOT_EXECUTED)
+            return dispatcher.submission(ctx, job, job)
 
         from . import mail_preview
         from .catalog_sync import bundled_kind
-        from .passkey import PasskeyApprover
         from .request_store import QueueFull
 
         client = next(c for c in self.cfg.clients if c.id == who.client_id)
@@ -657,6 +681,8 @@ class Gateway:
         started = time.monotonic()
         outcome = "configuration_changed"
         approval_required = row["status"] == "approved"
+        google = row.get("google_confirmation")
+        locally_required = google["local_approval"] if google else approval_required
 
         def done(decision, reason, **extra):
             nonlocal outcome
@@ -687,25 +713,53 @@ class Gateway:
         if isinstance(prepared, types.CallToolResult):
             return None, outcome
         final_arguments, upstream_arguments = prepared
-        if self._request_effect(client.subject, client.id, route, final_arguments, done) != ("approval_required" if approval_required else "allow"):
+        if self._request_effect(client.subject, client.id, route, final_arguments, done) != ("approval_required" if locally_required else "allow"):
             done("deny", "configuration_changed")
             return None, outcome
-        if self._approval_request(client, route, final_arguments, requires_approval=approval_required).binding != row["binding"]:
+        request = self._approval_request(client, route, final_arguments, requires_approval=locally_required)
+        binding = request.binding
+        if google:
+            digest = arguments_digest(upstream_arguments)
+            if (not approval_required or not google_confirmation.supported(route.conn)
+                    or google.get("action") not in google_confirmation.DECISIONS or google["arguments_sha256"] != digest):
+                done("deny", "configuration_changed")
+                return None, outcome
+            binding = GoogleForm(google["request_state"]).continuation_binding(binding, digest)
+        if binding != row["binding"]:
             done("deny", "configuration_changed")
             return None, outcome
-        result = await self._run(route, upstream_arguments, done, "approved" if approval_required else "background_completed")
+        result = await self._run(route, upstream_arguments, done, "approved" if approval_required else "background_completed",
+                                 allow_google_confirmation=True, continuation=google)
+        if isinstance(result, GoogleForm):
+            if self._park_google_confirmation(route, request, result, upstream_arguments, request_id=row["id"]):
+                return None, None
+            done("error", "google_confirmation_unavailable")
+            return _error(NOT_EXECUTED), outcome
+        if google and google["action"] == google_confirmation.DENY and outcome == "tool_error":
+            outcome = "google_denied"
         return result, outcome
 
-    async def _run(self, route: ToolRoute, final_arguments: dict[str, Any], done: Any, ok_reason: str) -> types.CallToolResult:
+    async def _run(self, route: ToolRoute, final_arguments: dict[str, Any], done: Any, ok_reason: str, *,
+                   allow_google_confirmation=False, continuation=None) -> types.CallToolResult | GoogleForm:
         try:
-            result = await self.upstreams[route.conn.id].call(route.tool.upstream, final_arguments)
+            upstream = self.upstreams[route.conn.id]
+            fields = {"continuation": continuation} if continuation is not None else {}
+            result = await upstream.call(route.tool.upstream, final_arguments, **fields)
         except UpstreamError as exc:
             done("error", exc.reason, **({"execution_uncertain": True} if exc.execution_uncertain else {}))
             return _error(exc.public)
 
+        if isinstance(result, GoogleForm):
+            if allow_google_confirmation:
+                return result
+            done("deny", "google_confirmation_unavailable")
+            return _error(NOT_EXECUTED)
+
         payload = result.model_dump(mode="json", by_alias=True, exclude_none=True)
         payload.pop("_meta", None)
         payload = self.scrubber.data(payload)
+        if continuation:
+            payload = Scrubber([continuation["request_state"]]).data(payload)
         size = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
         limit = self.cfg.server.max_result_bytes
         if size > limit:

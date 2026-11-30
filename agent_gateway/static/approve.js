@@ -48,6 +48,11 @@ const TEXT = {
   preview_fetch_failed: ['The gateway could not look up these messages. Check the IDs below in your mail client.',
     '网关没能查到这些邮件，请按下方 ID 在邮件客户端中核对。'],
   approve: ['Approve with passkey', '用通行密钥批准'],
+  google_approve: ['Allow once with passkey', '用通行密钥允许一次'],
+  google_deny: ['Decline with passkey', '用通行密钥拒绝'],
+  google_pending: ['Google Workspace needs your decision for this operation.', 'Google Workspace 需要你确认本次操作。'],
+  google_submitted: ['The Gateway is sending your decision to Google Workspace.', '网关正在向 Google Workspace 提交你的决定。'],
+  title_decision_submitted: ['Decision submitted', '已提交决定'],
   deny: ['Decline', '拒绝'],
   cancel: ['Withdraw approval', '撤回批准'],
   enroll_title: ['Register a passkey', '注册通行密钥'],
@@ -182,11 +187,13 @@ function showRequest(request) {
   const open = request.status === 'pending' || request.status === 'approved';
   const status = request.status === 'used'
     ? (!request.outcome ? 'running' : request.outcome === 'ok' ? 'succeeded'
-      : request.outcome === 'execution_unknown' ? 'execution_unknown' : request.outcome === 'configuration_changed' ? 'cancelled' : 'failed')
+      : request.outcome === 'execution_unknown' ? 'execution_unknown' : request.outcome === 'configuration_changed' ? 'cancelled'
+      : request.outcome === 'google_denied' ? 'denied' : 'failed')
     : request.status;
-  el(app, 'h1', t('title_' + status));
-  const hint = status === 'pending' ? 'hint_pending'
-    : status === 'approved' ? 'hint_approved'
+  const google = request.preview?.google_confirmation === true;
+  el(app, 'h1', t(google && status === 'approved' ? 'title_decision_submitted' : 'title_' + status));
+  const hint = status === 'pending' ? (google ? 'google_pending' : 'hint_pending')
+    : status === 'approved' ? (google ? 'google_submitted' : 'hint_approved')
     : status === 'running' ? 'hint_running' : status === 'execution_unknown' ? 'hint_unknown'
     : ['succeeded', 'failed'].includes(status) ? null : 'hint_gone';
   if (hint) el(app, 'p', t(hint), 'muted');
@@ -210,6 +217,7 @@ function showRequest(request) {
     tool_error: ['The upstream tool reported an error.', '服务端工具返回错误。'],
     upstream_unavailable: ['The upstream service was unavailable.', '服务端暂不可用。'],
     upstream_rejected: ['The upstream service rejected the request.', '服务端拒绝了请求。'],
+    google_denied: ['The Gateway sent the refusal to Google Workspace.', '网关已向 Google Workspace 提交拒绝。'],
     execution_unknown: ['The upstream did not confirm an outcome.', '服务端未确认执行结果。'],
     configuration_changed: ['The connection, authorization or tool changed.', '连接、权限或工具已变化。'],
     approver_key_revoked: ['The approving passkey was revoked.', '批准此请求的通行密钥已被撤销。'],
@@ -218,7 +226,7 @@ function showRequest(request) {
   row(facts, t('outcome'), outcomes[request.outcome]?.[ZH ? 1 : 0] || request.outcome);
 
   if (request.preview?.oauth_client) showOAuthClient(request.preview.oauth_client);
-  else if (request.preview) showPreview(request.preview);
+  else if (request.preview && !google) showPreview(request.preview);
 
   const content = el(app, 'div', undefined, 'card');
   el(content, 'p', t('arguments'), 'muted');
@@ -227,8 +235,10 @@ function showRequest(request) {
   const actions = el(app, 'div', undefined, 'actions');
   const decide = (action) => async () => showRequest((await passkey(action, request.id)).request);
   if (request.status === 'pending') {
-    act(actions, t('deny'), 'stop', decide('deny'));
-    act(actions, t('approve'), 'go', decide('approve'));
+    const deny = google ? 'google_deny' : 'deny';
+    const approve = google ? 'google_approve' : 'approve';
+    act(actions, t(deny), 'stop', decide(deny));
+    act(actions, t(approve), 'go', decide(approve));
   } else if (request.status === 'approved') {
     act(actions, t('cancel'), 'stop', decide('cancel'));
   }

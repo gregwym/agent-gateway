@@ -54,6 +54,7 @@ from starlette.routing import BaseRoute, Route
 from .approval import NOT_EXECUTED, ApprovalDecision, ApprovalRequest, canonical
 from .audit import Audit
 from .config import ApprovalsCfg, approval_ttl_max_from_env
+from .google_confirmation import DECISIONS as GOOGLE_DECISIONS
 from .request_store import RequestStore
 
 _SCHEMA = """
@@ -67,7 +68,7 @@ CREATE TABLE IF NOT EXISTS ceremonies (
 """
 
 # action -> the status a request must have for that decision to be possible
-_DECISIONS = {"approve": "pending", "deny": "pending", "cancel": "approved"}
+_DECISIONS = dict.fromkeys(("approve", "deny", *GOOGLE_DECISIONS), "pending") | {"cancel": "approved"}
 _OPEN = ("pending", "approved")
 _ENROLL_TTL = 900
 _CEREMONY_TTL = 120
@@ -212,6 +213,39 @@ class PasskeyApprover(RequestStore):
         )  # fmt: skip
         return ApprovalDecision(False, "requested", self._waiting(request_id, approvers, expires, now), request_id)
 
+    def park_google_confirmation(self, request, form, arguments_sha256, approvers, *, request_id=None):
+        now = _now()
+        expires = now + self.cfg.request_ttl_seconds
+        with self._db() as db:
+            self._sweep(db, now)
+            if self._cipher is None or not self._credentials(db, approvers):
+                return None
+            waiting = db.execute("SELECT count(*) FROM requests WHERE client=? AND status='pending'",
+                                 (request.client_id,)).fetchone()[0]
+            if waiting >= _MAX_PENDING_PER_CLIENT:
+                return None
+            if request_id is None:
+                request_id = secrets.token_urlsafe(24)
+                self._insert_request(db, request_id, request, now, expires, status="used")
+            binding = form.continuation_binding(request.binding, arguments_sha256)
+            changed = db.execute(
+                "UPDATE requests SET status='pending', binding=?, approvers=?, expires=?, arguments=?, preview=?,"
+                " decided=NULL, decided_by=NULL, credential=NULL, used=NULL"
+                " WHERE id=? AND status='used' AND outcome IS NULL",
+                (binding, json.dumps(sorted(approvers)), expires, canonical(request.arguments).decode("utf-8"),
+                 '{"google_confirmation":true}', request_id),
+            ).rowcount
+            if not changed:
+                return None
+            self._save_google_confirmation(db, {
+                "id": request_id, "binding": binding, "arguments_sha256": arguments_sha256,
+                "request_state": form.request_state, "local_approval": not request.background,
+            })
+            db.execute("DELETE FROM task_state WHERE id=?", (request_id,))
+        self.audit.write("approval_requested", approval=request_id, client=request.client_id, principal=request.principal,
+                         connection=request.connection, tool=request.tool, reason="google_confirmation")
+        return request_id
+
     def _approved_key_is_active(self, db, row):
         return any(bytes(key["id"]).hex() == row["credential"] for key in self._credentials(db, [row["decided_by"]]))
 
@@ -297,6 +331,10 @@ class PasskeyApprover(RequestStore):
         row = db.execute("SELECT * FROM requests WHERE id=?", (request_id,)).fetchone()
         if row is None or row["status"] != _DECISIONS[action] or not db.execute("SELECT 1 FROM dispatch WHERE id=?", (request_id,)).fetchone():
             raise Refused("stale_request")
+        if row["status"] == "pending":
+            google = db.execute("SELECT 1 FROM google_confirmations WHERE id=?", (request_id,)).fetchone() is not None
+            if google != (action in GOOGLE_DECISIONS):
+                raise Refused("stale_request")
         return row
 
     @staticmethod
@@ -418,10 +456,17 @@ class PasskeyApprover(RequestStore):
                     raise Refused("verification_failed")
                 db.execute("UPDATE credentials SET counter=? WHERE id=?", (counter, owner["id"]))
                 credential_hex = bytes(owner["id"]).hex()
-                if action == "approve":
+                if action == "approve" or action in GOOGLE_DECISIONS:
+                    expires = now + self.cfg.grant_ttl_seconds
+                    if action in GOOGLE_DECISIONS:
+                        confirmation = self._google_confirmation(db, row)
+                        assert confirmation is not None
+                        confirmation["action"] = action
+                        self._save_google_confirmation(db, confirmation)
+                        expires = min(expires, row["expires"])
                     db.execute(
                         "UPDATE requests SET status='approved', decided=?, decided_by=?, credential=?, expires=? WHERE id=?",
-                        (now, decided_by, credential_hex, now + self.cfg.grant_ttl_seconds, target),
+                        (now, decided_by, credential_hex, expires, target),
                     )
                 else:
                     status = "denied" if action == "deny" else "cancelled"
