@@ -148,7 +148,7 @@ class AdminCfg(_Model):
     owner: str | None = Field(None, pattern=NAME)
     state: Path
     plugins_dir: Path | None = None
-    session_seconds: int = Field(1800, ge=60, le=3600)
+    session_seconds: int = Field(34560000, ge=60, le=34560000)
 
 
 class ToolCfg(_Model):

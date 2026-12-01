@@ -1143,6 +1143,10 @@ function systemSettings() {
   const language = select(preferences, tr('Interface language', '界面语言'), 'language',
     [['auto', tr('Follow browser', '跟随浏览器')], ['en', 'English'], ['zh-CN', '简体中文']], state.language);
   button(preferences, tr('Save language', '保存语言'), () => mutate('settings/language', {language: language.value}));
+  button(preferences, tr('Sign out all devices', '退出所有设备'), () => confirmAction(
+    tr('Sign out all devices?', '退出所有设备？'), tr('Every administrator session will need to sign in again.', '所有管理会话都需要重新登录。'), async () => {
+      await api('auth/logout-all', {}); csrf = ''; state = null; dialogs.replaceChildren(); await welcome(true);
+    }), 'danger');
   const card = el(app, 'section', undefined, 'card');
   el(card, 'h2', tr('System OAuth clients', '系统 OAuth 客户端'));
   for (const client of state.oauth_clients) {
