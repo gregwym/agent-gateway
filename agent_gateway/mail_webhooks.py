@@ -18,7 +18,6 @@ def mailboxes(cfg):
 def view(state, cfg):
     return {
         "mailboxes": sorted(mailboxes(cfg)),
-        "host_managed": sorted({event.connection for event in cfg.mail_events} - set(state.get("web_mail_takeovers", ()))),
         "targets": [{"id": key, "url": target["url"], "event_type": target["event_type"],
                      "connections": sorted(target["bindings"])}
                     for key, target in state.get("mail_webhooks", {}).items()],
@@ -27,7 +26,7 @@ def view(state, cfg):
 
 def runtime_targets(state, cfg):
     eligible = mailboxes(cfg)
-    result = {key: {} for key in state.get("web_mail_takeovers", ()) if key in eligible}
+    result = {}
     for target in state.get("mail_webhooks", {}).values():
         for connection, binding in target["bindings"].items():
             if connection in eligible:
@@ -38,7 +37,7 @@ def runtime_targets(state, cfg):
 
 
 def stage(state, cfg, body):
-    if body.keys() - {"label", "new_id"} != {"revision", "id", "url", "event_type", "secret", "connections", "take_over"}:
+    if body.keys() - {"label", "new_id"} != {"revision", "id", "url", "event_type", "secret", "connections"}:
         raise Refused("mail_webhook_invalid", 400)
     key, url, event_type, secret = (body[field] for field in ("id", "url", "event_type", "secret"))
     new_id = body.get("new_id", key)
@@ -49,8 +48,7 @@ def stage(state, cfg, body):
             or len(secret) > 4096 or _CONTROL.search(secret)
             or not _OPENBOT_URL.fullmatch(url)
             or not isinstance(connections, list) or not all(isinstance(value, str) for value in connections)
-            or len(connections) != len(set(connections)) or not set(connections) <= mailboxes(cfg)
-            or type(body["take_over"]) is not bool):
+            or len(connections) != len(set(connections)) or not set(connections) <= mailboxes(cfg)):
         raise Refused("mail_webhook_invalid", 400)
 
     targets = state.setdefault("mail_webhooks", {})
@@ -68,13 +66,6 @@ def stage(state, cfg, body):
     same_url = previous is not None and previous["url"] == url
     if not secret and not same_url:
         raise Refused("mail_webhook_secret_required", 400)
-    hosted = {event.connection for event in cfg.mail_events}
-    takeovers = set(state.get("web_mail_takeovers", ()))
-    conflicts = (set(connections) & hosted) - takeovers
-    if conflicts and not body["take_over"]:
-        raise Refused("mail_webhook_takeover_required", 409)
-    state["web_mail_takeovers"] = sorted(takeovers | conflicts)
-
     bindings = previous["bindings"] if same_url else {}
     if key and key != new_id:
         del targets[key]

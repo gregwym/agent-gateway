@@ -755,7 +755,8 @@ class AdminController:
                 client = {key: value.strip() for key, value in client.items()}
             else:
                 raise Refused("gmail_client_config_invalid", 400)
-            if client == state.get("gmail_client"):
+            current = state.get("oauth_clients", {}).get(state.get("gmail_oauth_client"), {})
+            if client == {key: current.get(key) for key in ("client_id", "client_secret")}:
                 return {"revision": state["revision"]}
             if len(state.get("oauth_clients", {})) >= 50:
                 raise Refused("oauth_client_limit", 409)
@@ -890,8 +891,6 @@ class AdminController:
             name, renamed = body.get("id"), body.get("name")
             if not admin_rename.connection(self.store, state, name, renamed):
                 return {"revision": self.store.state["revision"], "id": name}
-            if any(event.connection == name for event in self.store.base.mail_events):
-                raise Refused("mail_events_rename_first", 409)
             if any(renamed in target["bindings"] for target in state.get("mail_webhooks", {}).values()):
                 raise Refused("rename_requires_host", 409)
             result = await self._commit(state, operation, renaming=("connections", name, renamed))

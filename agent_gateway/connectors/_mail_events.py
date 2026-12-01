@@ -32,7 +32,6 @@ MAX_DELAY = 300  # the longest pause after repeated failures (Gmail's own creden
 CHUNK = 200  # identifiers per event, far below webhook body limits (OpenBot: 64 KB)
 OUTBOX_LIMIT = 1000  # events kept for a receiver that stays unreachable; the oldest go first
 MARGIN = 60  # a resync also covers this much before the last good check (clock differences)
-STATE = "mail-events.json"
 WEB_STATE = "mail-events-web.json"
 
 
@@ -52,23 +51,20 @@ def from_environment(source: Callable[[], Any]) -> MailEvents | None:
     directory = os.environ.get("AGW_STATE_DIR")
     if not directory:
         return None
-    if targets := os.environ.get("AGW_MAIL_EVENTS_TARGETS"):
-        destinations = {key: DeliveryTarget(**value) for key, value in json.loads(targets).items()}
-        return MailEvents(directory, setting("AGW_MAIL_EVENTS_MAILBOX"), source(), destinations)
-    if not (url := os.environ.get("AGW_MAIL_EVENTS_URL")):
+    targets = os.environ.get("AGW_MAIL_EVENTS_TARGETS")
+    if not targets:
         return None
-    destination = DeliveryTarget(url, setting("AGW_MAIL_EVENTS_TYPE"), setting("AGW_MAIL_EVENTS_SECRET"))
-    return MailEvents(directory, setting("AGW_MAIL_EVENTS_MAILBOX"), source(), {"": destination}, legacy=True)
+    destinations = {key: DeliveryTarget(**value) for key, value in json.loads(targets).items()}
+    return MailEvents(directory, setting("AGW_MAIL_EVENTS_MAILBOX"), source(), destinations)
 
 
 class MailEvents:
     def __init__(self, directory, mailbox: str, source, targets: dict[str, DeliveryTarget], *,
-                 clock: Callable[[], float] = time.time, legacy: bool = False) -> None:
+                 clock: Callable[[], float] = time.time) -> None:
         self.dir = Path(directory)
         self.mailbox, self.source, self.clock = mailbox, source, clock
-        self._legacy = legacy
         self._targets = targets
-        self._state_file = self.dir / (STATE if self._legacy else WEB_STATE)
+        self._state_file = self.dir / WEB_STATE
         # No proxy from the environment, no redirects: requests go to the configured address only.
         self._http = httpx2.Client(timeout=15, trust_env=False, follow_redirects=False)
         self._next = self._delay = 0.0
@@ -88,8 +84,6 @@ class MailEvents:
 
     def run_once(self) -> None:
         now = self.clock()
-        if self._legacy and now < self._next:
-            return
         self.dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.dir, 0o700)
         with open(self.dir / "mail-events.lock", "a") as lock:
@@ -109,8 +103,6 @@ class MailEvents:
             if state["account"] == self._account:
                 self._deliver(state, now)
             if checked:
-                if self._legacy and state["queues"].get(""):
-                    ok = False
                 self._delay = 0.0 if ok else min(max(self._delay * 2, INTERVAL), MAX_DELAY)
                 self._next = now + self._delay
 
@@ -191,7 +183,7 @@ class MailEvents:
             saved = json.loads(self._state_file.read_text(encoding="utf-8"))
         except FileNotFoundError:
             saved = {}
-        queues = {"": saved.get("outbox", [])} if self._legacy else saved.get("queues", {})
+        queues = saved.get("queues", {})
         return {"account": saved.get("account"), "cursor": saved.get("cursor"), "checked_at": saved.get("checked_at"),
                 "queues": queues}
 
@@ -200,8 +192,6 @@ class MailEvents:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 record = dict(state)
-                if self._legacy:
-                    record["outbox"] = record.pop("queues").get("", [])
                 json.dump(record, handle)
                 handle.flush()
                 os.fsync(handle.fileno())

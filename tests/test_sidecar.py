@@ -18,7 +18,7 @@ from test_admin import change, rpc, setup, state, web_gateway
 
 from agent_gateway.config import ConnectionCfg, load_config
 from agent_gateway.maintenance_rename import host_config
-from agent_gateway.plugins import IMAGE_PLUGINS_ENV, MANIFEST_ENV, Plugin, connector_plugins
+from agent_gateway.plugins import IMAGE_PLUGINS_ENV, Plugin, connector_plugins
 from agent_gateway.upstream import open_client
 
 pytestmark = pytest.mark.anyio
@@ -165,14 +165,6 @@ async def test_sidecar_log_leaves_out_a_connector_line_it_cannot_parse(tmp_path,
             assert "account=" in text_of(await client.call_tool("whoami", {}))
     log = log_path.read_text()
     assert "Failed to parse JSONRPC message" in log and secret not in log
-
-
-def test_cli_manifest_without_a_socket_reads_in_a_release_without_sidecars():
-    plugin = Plugin(id="fixture", label="Fixture", kind="cli", command=[sys.executable, "-c", "print(1)"],
-                    tools={"get_value": {"description": "Read a fixture", "access": "read"}})
-    _, env = plugin.connection()
-    # The connection keeps this manifest; 0.20.0 rejects any field it does not know.
-    assert "socket" not in json.loads(env[MANIFEST_ENV])
 
 
 async def test_gateway_reconnects_after_the_sidecar_restarts(tmp_path, socket_dir):

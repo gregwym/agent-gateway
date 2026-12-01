@@ -21,7 +21,6 @@ def identity(raw, section, old, new):
     if new in raw["principals"]:
         raise Refused("duplicate_identity", 409)
     row["id"] = new
-    row.pop("name", None)
     identity_references(raw, old, new)
     return True
 
@@ -70,8 +69,6 @@ def connection(store, state, old, new):
     for target in state.get("mail_webhooks", {}).values():
         if old in target["bindings"]:
             target["bindings"][new] = target["bindings"].pop(old)
-    if old in state.get("web_mail_takeovers", ()):
-        state["web_mail_takeovers"] = [new if name == old else name for name in state["web_mail_takeovers"]]
     return True
 
 

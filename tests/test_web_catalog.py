@@ -152,9 +152,6 @@ async def test_operation_rule_proposal_requires_passkey_and_matches_exact_endpoi
         call = {k: v for k, v in rule.items() if k != "access"}
         action = {k: v for k, v in write_rule.items() if k != "access"}
         action["path"] += "?confirm=yes"
-        legacy = gw.app.state.admin.runtime.gateway.cfg.connection("shop").model_dump(exclude={"web_operation_rules"})
-        migrated = ConnectionCfg.model_validate({**legacy, "web_post_reads": [{"origin": API, "path": rule["path"]}]})
-        assert [r.model_dump() for r in migrated.web_operation_rules] == [rule]
         async with (agent(origin + "/mcp", TOKEN_A) as maintainer, agent(origin + "/mcp", TOKEN_A2) as other,
                     agent(origin + "/mcp", TOKEN_B) as outsider):
             found = await search(maintainer, "tools", query=PROPOSE_OPERATION_RULES, connection="shop")

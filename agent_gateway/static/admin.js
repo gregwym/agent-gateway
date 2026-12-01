@@ -198,13 +198,11 @@ const messages = {
   invalid_configuration: ['Check the values and account-sharing permission.', '请检查输入值和跨账号授权选项。'],
   invalid_connector_name: ['Connector names must start with a lowercase letter and use up to 32 lowercase letters, numbers, underscores, or hyphens.', '连接器名称须以小写字母开头，最多 32 个小写字母、数字、下划线或连字符。'],
   duplicate_connector: ['This connector name already exists. Choose another name.', '此连接器名称已存在，请使用其他名称。'],
-  mail_events_rename_first: ['This connector sends new-mail events configured by the host. Rename it during host maintenance.', '此连接器的邮件通知由宿主配置，请在停机维护时一起改名。'],
   mail_webhook_invalid: ['Enter a valid OpenBot webhook URL and event type, and select a mailbox for a new webhook.', '请填写有效的 OpenBot webhook 地址和事件类型。新增时至少选一个邮箱。'],
   mail_webhook_duplicate: ['This webhook URL is already configured.', '这个 webhook 地址已经配置。'],
   mail_webhook_name_exists: ['A webhook already uses this name.', '该名称已被其他 webhook 使用。'],
   mail_webhook_limit: ['A mailbox can notify up to eight webhooks.', '每个邮箱最多可通知八个 webhook。'],
   mail_webhook_secret_required: ['Enter a signing key for a new webhook URL.', '请为新的 webhook 地址输入签名密钥。'],
-  mail_webhook_takeover_required: ['Confirm that web settings should replace the selected host-managed notifications.', '请确认由网页接管选中的主机通知配置。'],
   invalid_mailbox_email: ['Enter a full mailbox email address.', '请填写完整的邮箱地址。'],
   invalid_mailbox_aliases: ['Enter up to 50 full email addresses, one per line.', '请填写完整的邮箱别名，每行一个，最多 50 个。'],
   website_origin_invalid: ['Enter up to eight distinct public HTTPS origins, with no paths or port numbers.', '请输入公网 HTTPS 网站地址，不含路径或端口，最多八个 API 地址。'],
@@ -1209,20 +1207,14 @@ function mailWebhookDialog(target) {
     const item = el(group, 'label');
     const checkbox = el(item, 'input'); checkbox.type = 'checkbox'; checkbox.value = id;
     checkbox.checked = target?.connections.includes(id) || false;
-    el(item, 'span', id + (state.mail_webhooks.host_managed.includes(id) ? tr(' (host-managed)', '（由主机管理）') : ''));
+    el(item, 'span', id);
     return checkbox;
   });
-  const takeover = el(box, 'label');
-  const allow = el(takeover, 'input'); allow.type = 'checkbox';
-  el(takeover, 'span', tr('Replace the host notification for the selected mailboxes', '由网页接管所选邮箱的主机通知配置'));
   const selected = () => checkboxes.filter(node => node.checked).map(node => node.value);
-  const showTakeover = () => { takeover.hidden = !selected().some(id => state.mail_webhooks.host_managed.includes(id)); };
-  for (const checkbox of checkboxes) checkbox.addEventListener('change', showTakeover);
-  showTakeover();
   button(box, tr('Save webhook', '保存 webhook'), async () => {
     if (!name.reportValidity()) return;
     await mutate('settings/mail-webhooks', {id: target?.id || '', new_id: name.value, url: url.value.trim(),
-      event_type: event.value.trim(), secret: key.value, connections: selected(), take_over: !takeover.hidden && allow.checked});
+      event_type: event.value.trim(), secret: key.value, connections: selected()});
     key.value = '';
     box.close();
   }, 'primary', tr('Saving…', '正在保存…'));

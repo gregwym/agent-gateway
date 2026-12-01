@@ -17,12 +17,12 @@ async def prepare_named_members(directory, port):
     raw = approval_config(origin=f'http://localhost:{port}')
     raw['admin'] = {'owner': 'person_a', 'state': 'admin.enc'}
     raw['server']['tool_discovery'] = 'search'
-    raw['households'] = [{'id': 'household', 'name': 'Legacy group'},
-                         {'id': 'other-household', 'name': 'Other group'}]
+    raw['households'] = [{'id': 'household'},
+                         {'id': 'other-household'}]
     raw['shared'].append('other-household')
     raw['principals'].append('other-household')
-    raw['members'] = [{'id': 'person_a', 'name': 'visible-owner', 'household': 'household'},
-                      {'id': 'person_b', 'name': 'Other member', 'household': 'other-household'}]
+    raw['members'] = [{'id': 'person_a', 'household': 'household'},
+                      {'id': 'person_b', 'household': 'other-household'}]
     for client in raw['clients']:
         client['household'] = 'other-household' if client['principal'] == 'person_b' else 'household'
     raw['policy'] = [

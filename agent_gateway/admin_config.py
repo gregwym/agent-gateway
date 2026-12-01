@@ -64,10 +64,6 @@ CATALOG = {
 
 def managed_config(cfg):
     raw = cfg.model_dump(mode="json")
-    for section in ("members", "households"):
-        for row in raw[section]:
-            if row["name"] is None:
-                del row["name"]
     return {key: raw[key] for key in SECTIONS}
 
 
@@ -78,13 +74,10 @@ class ManagedStore:
         self.base_lock = gateway.lock
         self.file = EncryptedFileStore(self.base.admin.state, self.base.secrets.key_file)
         self.state = self.read()
+        self.retired_fields = self.retire_fields(self.state)
         # Fail closed on a malformed/corrupt state file, including tool locks.
         self.effective(self.state)
-        self.state, self.catalog_updates = self.reconcile(self.upgrade(self.state))
-        if (self.state.get("gmail_client")
-                and self.state.get("gmail_oauth_client") not in self.state.get("oauth_clients", {})):
-            from .admin_oauth import store_gmail_client
-            store_gmail_client(self.state, self.state["gmail_client"])
+        self.state, self.catalog_updates = self.reconcile(self.state)
 
     def reconcile(self, state):
         from .catalog_sync import sync_catalog
@@ -107,20 +100,15 @@ class ManagedStore:
         result["bundled_catalog"] = metadata
         return result, reports
 
-    def upgrade(self, state):
-        """Normalize legacy web state without changing any existing Agent's grants.
-
-        No disk write at startup: the next administrator edit persists this format.
-        Credential IDs, client subjects, token hashes and approval revisions survive.
-        """
+    def initial_host_state(self):
+        """Project supported host principals/shared into the web household model."""
+        state = {"schema": 2, "revision": 0, "config": {}, "secrets": {}, "locks": {}}
         cfg, _, _ = self.effective(state)
         if cfg.households:
-            result = copy.deepcopy(state)
-            result.update(schema=2, config=managed_config(cfg))
-            result.pop("display_names", None)
-            return result
+            state["config"] = managed_config(cfg)
+            return state
         if len(cfg.shared) > 1:
-            raise ValueError("legacy shared identities need an explicit household membership migration")
+            raise ValueError("host shared identities need explicit household membership")
         from .policy import Policy
         policy = Policy(cfg)
         result = copy.deepcopy(state)
@@ -130,7 +118,6 @@ class ManagedStore:
         while home in cfg.principals and home not in cfg.shared:
             suffix += 1
             home = f"home_{suffix}"
-        result.pop("display_names", None)
         raw["households"] = [{"id": home}]
         raw["members"] = [{"id": p, "household": home} for p in cfg.principals if p not in cfg.shared]
         raw["principals"] = [m["id"] for m in raw["members"]] + [home]
@@ -167,9 +154,28 @@ class ManagedStore:
         return cfg, Lock(entries), values
 
     def read(self):
-        if "state" in self.file.names():
-            return json.loads(self.file.get("state"))
-        return {"revision": 0, "config": {}, "secrets": {}, "locks": {}}
+        if "state" not in self.file.names():
+            return self.initial_host_state()
+        state = json.loads(self.file.get("state"))
+        if state.get("schema") != 2 or not state["config"].get("households"):
+            raise ValueError("managed state requires the current household format")
+        return state
+
+    @staticmethod
+    def retire_fields(state):
+        # One release only: remove retired fields from production and rewrite the encrypted file.
+        cleaned = any(key in state for key in ("display_names", "gmail_client", "web_mail_takeovers"))
+        legacy_client = state.pop("gmail_client", None)
+        if legacy_client and state.get("gmail_oauth_client") not in state.get("oauth_clients", {}):
+            from .admin_oauth import store_gmail_client
+            store_gmail_client(state, legacy_client)
+        for key in ("display_names", "web_mail_takeovers"):
+            state.pop(key, None)
+        for section in ("members", "households"):
+            for row in state["config"].get(section, ()):
+                cleaned |= "name" in row
+                row.pop("name", None)
+        return cleaned
 
     def admin_owner(self, state):
         owner = state.get("admin_owner", self.base.admin.owner)

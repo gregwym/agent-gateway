@@ -14,7 +14,7 @@ from .admin_config import ManagedStore, kind_of
 from .approval import DenyAllApprover
 from .audit import Audit
 from .config import Config, ConfigError, load_config
-from .connectors._mail_events import STATE, WEB_STATE
+from .connectors._mail_events import WEB_STATE
 from .lock import Lock
 from .passkey import Refused
 from .runtime import Runtime
@@ -29,7 +29,7 @@ def host_config(cfg, section, old, new):
                 raise Refused("duplicate_connector", 409)
             if row["id"] == old:
                 row["id"] = new
-        for row in raw["policy"] + raw["mail_events"]:
+        for row in raw["policy"]:
             if row["connection"] == old:
                 row["connection"] = new
     else:
@@ -58,13 +58,13 @@ def write_queue(path, content):
 
 
 def rename_queue(directory, old, new, rollback):
-    for filename, field in ((STATE, "outbox"), (WEB_STATE, "queues")):
+    for filename, field in ((WEB_STATE, "queues"),):
         path = directory / filename
         if not path.exists():
             continue
         content = path.read_bytes()
         state = json.loads(content)
-        groups = [state.get(field, [])] if field == "outbox" else state.get(field, {}).values()
+        groups = state.get(field, {}).values()
         changed = False
         for queue in groups:
             for event in queue:

@@ -149,13 +149,6 @@ def cmd_check(args: argparse.Namespace) -> int:
         if route.problem:
             hint = " (run `agw lock`)" if route.problem == "not_locked" else ""
             problems.append(f"tool {name} will not be served: {route.problem}{hint}")
-    for event in cfg.mail_events:
-        if event.connection in web_mail_targets:
-            continue
-        if event.connection in gateway.unused_mail_events:
-            problems.append(f"mail_events {event.connection}: no bundled Gmail or IMAP connection has this id")
-        else:
-            print(f"new-mail events: {event.connection} -> {urlsplit(event.url).hostname} (type {event.type})")
     for connection, targets in web_mail_targets.items():
         for target in targets.values():
             print(f"new-mail events: {connection} -> {urlsplit(target['url']).hostname} (type {target['event_type']})")

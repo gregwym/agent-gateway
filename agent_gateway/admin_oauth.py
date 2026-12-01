@@ -45,8 +45,6 @@ def store_gmail_client(state, credentials):
             suffix += 1
         clients[identifier] = client
     state["gmail_oauth_client"] = identifier
-    # Older releases only read this field. Keep their configured default usable.
-    state["gmail_client"] = credentials
     return identifier
 
 

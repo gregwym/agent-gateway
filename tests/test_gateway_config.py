@@ -679,7 +679,7 @@ async def test_oauth_submissions_use_existing_delegation_and_isolate_concurrent_
         assert "expires-after-submission" not in gw.app.state.admin.oauth.clients()
 
 
-async def test_staged_oauth_submission_survives_legacy_intake_cleanup_and_restart(tmp_path):
+async def test_staged_oauth_submission_survives_current_intake_cleanup_and_restart(tmp_path):
     port = free_port()
     origin = f"http://localhost:{port}"
     raw = approval_config(origin=origin)
@@ -711,21 +711,13 @@ async def test_staged_oauth_submission_survives_legacy_intake_cleanup_and_restar
         submitted = await call("provision", "rollback-submit", config | {"proposal": draft["id"], "staged_version": version})
         approval_url = submitted["structuredContent"]["approval_url"]
 
-    # Replay the on-disk cleanup contract of 0.29.2 between the two launches.
-    # Its sweeper recognizes only "proposals" and removes unmatched legacy intake.
-    master = tmp_path / "master.key"
-    intake = EncryptedFileStore(tmp_path / "admin.enc.staged", master)
-    prepared = EncryptedFileStore(tmp_path / "admin.enc.prepared", master)
-    intake.set("legacy-orphan", json.dumps({"expires_at": int(time.time()) + 600}))
-    legacy = json.loads(prepared.get("proposals")) if "proposals" in prepared.names() else []
-    assert draft["id"] not in {row["id"] for row in legacy}
-    pending = {row["id"] for row in legacy if row["expires_at"] > time.time()}
-    for identifier in intake.names():
-        if identifier not in pending or json.loads(intake.get(identifier))["expires_at"] <= time.time():
-            intake.delete(identifier)
-    assert intake.names() == []
+    intake = EncryptedFileStore(tmp_path / "admin.enc.staged", tmp_path / "master.key")
+    assert draft["id"] in intake.names()
+    prepared = EncryptedFileStore(tmp_path / "admin.enc.prepared", tmp_path / "master.key")
+    prepared.set("oauth-intake-retired", json.dumps({"credentials": {"client_secret": "discarded-secret"}}))
 
     async with web_gateway(tmp_path, path=path, port=port) as (gw, _, _, _):
+        assert "oauth-intake-retired" not in prepared.names()
         # The current sweeper also preserves staging for a live OAuth draft.
         gw.app.state.admin.provisioning.prune_intake()
         read = await call("read", "read-after-rollback", {})

@@ -20,7 +20,7 @@ from test_admin import change, rpc, setup, state, web_gateway
 pytestmark = pytest.mark.anyio
 
 
-async def test_legacy_migration_preserves_every_effect_and_token_without_startup_writes(tmp_path):
+async def test_host_projection_preserves_every_effect_and_token(tmp_path):
     raw = approval_config()
     raw['admin'] = {'owner': 'person_a', 'state': 'admin.enc'}
     raw['policy'].append({'principals': ['person_a'], 'connection': 'notes-a',
@@ -28,15 +28,10 @@ async def test_legacy_migration_preserves_every_effect_and_token_without_startup
     raw['clients'].append({**raw['clients'][0], 'id': 'another-agent', 'token_sha256': '7' * 64})
     path = await prepare(tmp_path, raw)
     cfg = load_config(path)
-    old_state = {'revision': 7, 'config': {}, 'secrets': {}, 'locks': {}, 'display_names': {'person_a': 'Greg 林'}}
-    disk = EncryptedFileStore(cfg.admin.state, cfg.secrets.key_file)
-    disk.set('state', json.dumps(old_state))
-    before = cfg.admin.state.read_bytes()
     gateway = Gateway(cfg, Lock.load(cfg.lock_file), resolve_secrets(cfg), Audit(None))
     store = ManagedStore(gateway)
     migrated, _, _ = store.effective(store.state)
-    assert cfg.admin.state.read_bytes() == before
-    assert store.state['revision'] == 7 and store.state['schema'] == 2
+    assert store.state['revision'] == 0 and store.state['schema'] == 2
     assert 'display_names' not in store.state
     assert next(m for m in store.state['config']['members'] if m['id'] == 'person_a') == {
         'id': 'person_a', 'household': 'household',
@@ -52,7 +47,6 @@ async def test_legacy_migration_preserves_every_effect_and_token_without_startup
     store.save(store.candidate())
     restarted = ManagedStore(gateway)
     assert restarted.state == store.state
-    assert 'display_names' not in json.loads(disk.get('state'))
     # A host file can also start directly in the household format, with no web overrides.
     modern_base = migrated.model_copy(update={'admin': migrated.admin.model_copy(update={'state': tmp_path / 'modern.enc'})})
     fresh = ManagedStore(Gateway(modern_base, Lock.load(cfg.lock_file), resolve_secrets(cfg), Audit(None)))
@@ -100,9 +94,9 @@ async def test_agents_in_one_household_never_inherit_each_others_grants(tmp_path
 def test_household_relationships_bound_grants_and_shared_approvers():
     raw = base_config()
     raw.pop('principals'); raw.pop('shared')
-    raw['households'] = [{'id': 'household', 'name': 'Home'}, {'id': 'other', 'name': 'Other'}]
-    raw['members'] = [{'id': 'person_a', 'name': 'Greg', 'household': 'household'},
-                      {'id': 'person_b', 'name': 'Alex', 'household': 'other'}]
+    raw['households'] = [{'id': 'household'}, {'id': 'other'}]
+    raw['members'] = [{'id': 'person_a', 'household': 'household'},
+                      {'id': 'person_b', 'household': 'other'}]
     for client in raw['clients']:
         client['household'] = 'other' if client['principal'] == 'person_b' else 'household'
     raw['policy'] = [{'clients': ['agent-a'], 'connection': 'notes-a', 'tools': ['a_list_notes'], 'effect': 'allow'}]
@@ -122,3 +116,66 @@ def test_household_relationships_bound_grants_and_shared_approvers():
     invalid['connections'][0]['approver'] = 'person_b'
     with pytest.raises(ValidationError):
         Config.model_validate(invalid)
+
+
+async def test_retired_fields_are_persisted_only_at_service_start_and_deleted_clients_stay_deleted(tmp_path):
+    from types import SimpleNamespace
+    from agent_gateway import cli
+    from service_helpers import free_port
+    from test_admin import web_gateway
+
+    port = free_port()
+    raw = approval_config(origin=f"http://localhost:{port}")
+    raw["admin"] = {"owner": "person_a", "state": "admin.enc"}
+    path = await prepare(tmp_path, raw)
+    cfg = load_config(path)
+    gateway = Gateway(cfg, Lock.load(cfg.lock_file), resolve_secrets(cfg), Audit(None))
+    store = ManagedStore(gateway)
+    legacy = store.candidate()
+    legacy["revision"] = 7
+    legacy["display_names"] = {"person_a": "Retired alias"}
+    legacy["gmail_client"] = {"client_id": "sole-client", "client_secret": "sole-secret"}
+    legacy["web_mail_takeovers"] = ["mail"]
+    for section in ("members", "households"):
+        for row in legacy["config"][section]:
+            row["name"] = "Retired name"
+    store.save(legacy)
+    before = cfg.admin.state.read_bytes()
+    checked = ManagedStore(gateway)
+    assert checked.state["gmail_oauth_client"] == "gmail"
+    assert "gmail_client" not in checked.state
+    assert cfg.admin.state.read_bytes() == before
+    assert cli.cmd_check(SimpleNamespace(config=str(path))) == 0
+    assert cfg.admin.state.read_bytes() == before
+    async with web_gateway(tmp_path, path=path, port=port) as (running, _, _, _):
+        restarted = running.app.state.admin.store
+        persisted = json.loads(restarted.file.get("state"))
+        assert cfg.admin.state.read_bytes() != before
+        assert persisted == restarted.state and persisted["revision"] == 7
+        assert not {"display_names", "gmail_client", "web_mail_takeovers"} & persisted.keys()
+        assert persisted["oauth_clients"]["gmail"]["client_secret"] == "sole-secret"
+        assert all("name" not in row for section in ("members", "households") for row in persisted["config"][section])
+        assert persisted["config"]["policy"] == legacy["config"]["policy"]
+        assert persisted["config"]["clients"] == legacy["config"]["clients"]
+    rewritten = cfg.admin.state.read_bytes()
+    async with web_gateway(tmp_path, path=path, port=port):
+        assert cfg.admin.state.read_bytes() == rewritten
+    # Once retired, removing the pool/default cannot resurrect the old duplicate.
+    deleted = dict(persisted, oauth_clients={})
+    deleted.pop("gmail_oauth_client")
+    store.save(deleted)
+    async with web_gateway(tmp_path, path=path, port=port) as (running, _, _, _):
+        current = running.app.state.admin.store.state
+        assert not current["oauth_clients"] and "gmail_oauth_client" not in current
+        assert "gmail_client" not in current
+
+
+async def test_retired_non_household_saved_state_is_rejected(tmp_path):
+    raw = approval_config()
+    raw["admin"] = {"owner": "person_a", "state": "admin.enc"}
+    path = await prepare(tmp_path, raw)
+    cfg = load_config(path)
+    disk = EncryptedFileStore(cfg.admin.state, cfg.secrets.key_file)
+    disk.set("state", json.dumps({"revision": 7, "config": {}, "secrets": {}, "locks": {}}))
+    with pytest.raises(ValueError, match="current household format"):
+        ManagedStore(Gateway(cfg, Lock.load(cfg.lock_file), resolve_secrets(cfg), Audit(None)))
