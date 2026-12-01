@@ -186,16 +186,8 @@ class PasskeyApprover(RequestStore):
                 if status == "used" and now - row["used"] < self.cfg.request_ttl_seconds:
                     return ApprovalDecision(False, "submitted", approval_id=row["id"])
 
-            enrolled = {r["principal"] for r in db.execute("SELECT DISTINCT principal FROM credentials")}
-            if not enrolled & set(request.approvers):
-                return ApprovalDecision(False, "no_approver_enrolled")
-            waiting = db.execute(
-                "SELECT count(*) FROM requests WHERE client=? AND status='pending'", (request.client_id,)
-            ).fetchone()[0]
-            if waiting >= _MAX_PENDING_PER_CLIENT:
-                return ApprovalDecision(
-                    False, "too_many_pending", "Too many actions from this client are already waiting for approval. Try again later."
-                )
+            if refused := self._cannot_wait(db, request.client_id, request.approvers):
+                return refused
             if not create:
                 return None
             expires = now + (self.cfg.request_ttl_seconds if approval_ttl_seconds is None else approval_ttl_seconds)
@@ -213,17 +205,27 @@ class PasskeyApprover(RequestStore):
         )  # fmt: skip
         return ApprovalDecision(False, "requested", self._waiting(request_id, approvers, expires, now), request_id)
 
-    def park_google_confirmation(self, request, form, arguments_sha256, approvers, *, request_id=None):
+    def _cannot_wait(self, db, client_id, approvers) -> ApprovalDecision | None:
+        """Why a new request from this client cannot wait for these approvers, if it cannot."""
+        if not self._credentials(db, list(approvers)):
+            return ApprovalDecision(False, "no_approver_enrolled")
+        waiting = db.execute("SELECT count(*) FROM requests WHERE client=? AND status='pending'", (client_id,)).fetchone()[0]
+        if waiting >= _MAX_PENDING_PER_CLIENT:
+            return ApprovalDecision(
+                False, "too_many_pending", "Too many actions from this client are already waiting for approval. Try again later."
+            )
+        return None
+
+    def park_google_confirmation(self, request, form, arguments_sha256, approvers, *, request_id=None) -> ApprovalDecision:
+        """Turn Google's form into a pending request. The decision carries its id, or why it could not wait."""
         now = _now()
         expires = now + self.cfg.request_ttl_seconds
         with self._db() as db:
             self._sweep(db, now)
-            if self._cipher is None or not self._credentials(db, approvers):
-                return None
-            waiting = db.execute("SELECT count(*) FROM requests WHERE client=? AND status='pending'",
-                                 (request.client_id,)).fetchone()[0]
-            if waiting >= _MAX_PENDING_PER_CLIENT:
-                return None
+            if self._cipher is None:
+                return ApprovalDecision(False, "unavailable")
+            if refused := self._cannot_wait(db, request.client_id, approvers):
+                return refused
             if request_id is None:
                 request_id = secrets.token_urlsafe(24)
                 self._insert_request(db, request_id, request, now, expires, status="used")
@@ -236,7 +238,7 @@ class PasskeyApprover(RequestStore):
                  '{"google_confirmation":true}', request_id),
             ).rowcount
             if not changed:
-                return None
+                return ApprovalDecision(False, "unavailable")
             self._save_google_confirmation(db, {
                 "id": request_id, "binding": binding, "arguments_sha256": arguments_sha256,
                 "request_state": form.request_state, "local_approval": not request.background,
@@ -244,7 +246,7 @@ class PasskeyApprover(RequestStore):
             db.execute("DELETE FROM task_state WHERE id=?", (request_id,))
         self.audit.write("approval_requested", approval=request_id, client=request.client_id, principal=request.principal,
                          connection=request.connection, tool=request.tool, reason="google_confirmation")
-        return request_id
+        return ApprovalDecision(False, "requested", approval_id=request_id)
 
     def _approved_key_is_active(self, db, row):
         return any(bytes(key["id"]).hex() == row["credential"] for key in self._credentials(db, [row["decided_by"]]))

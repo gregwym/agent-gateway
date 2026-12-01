@@ -14,7 +14,7 @@ import anyio
 from starlette.responses import HTMLResponse, RedirectResponse
 from starlette.routing import Route
 
-from . import __version__, admin_rename, audit_history, mail_webhooks, registry
+from . import __version__, admin_rename, audit_history, google_confirmation, mail_webhooks, registry
 from .admin_auth import AdminAuth, COOKIE
 from .admin_web_login import WebsiteLogin
 from .admin_config import (
@@ -269,6 +269,7 @@ class AdminController:
             connections.append({"id": conn.id, "kind": kind_of(conn), "owner": conn.owner,
                                 "household": gw.cfg.household_of(conn.owner), "approvers": list(gw.cfg.approvers_of(conn)),
                                 "approver": conn.approver or conn.owner,
+                                "google_confirmation": google_confirmation.supported(conn),
                                 "access": {c.id: connection_access(gw.policy, c, conn) for c in gw.cfg.clients},
                                 "settings": self.connection_settings(conn), "tools": tools,
                                 "website": self.website(conn),

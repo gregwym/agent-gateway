@@ -312,6 +312,8 @@ docker compose run --rm admin approval enroll person_a
 
 连接的 `approver` 可选同群组的一位成员或群组内任意成员；未设置时默认 owner。选择群组时，其中任意成员可批准，
 无需全员批准；owner 本身不授予其他 Agent 工具权限。
+Google Drive、Docs、Sheets 连接即使在网关侧无需审批，Google 要求的逐次确认也由该审批人用 Passkey 处理；
+审批人都没有登记 Passkey 时调用不执行，审计原因为 `approval:no_approver_enrolled`。
 
 **管理**：
 

@@ -28,9 +28,10 @@ EVENTS = frozenset({
 })
 REASONS = frozenset({
     "ambiguous_variant", "approval:denied", "approval:expired", "approval:no_approver_enrolled",
-    "approval:pending", "approval:requested", "approval:submitted", "approval:unavailable",
-    "approved", "background_completed", "catalog_operation", "client_cancelled",
-    "configuration_changed", "discovery", "internal_error", "invalid_arguments",
+    "approval:pending", "approval:requested", "approval:submitted", "approval:too_many_pending",
+    "approval:unavailable", "approved", "background_completed", "catalog_operation", "client_cancelled",
+    "configuration_changed", "discovery", "google_confirmation", "google_confirmation_unavailable",
+    "internal_error", "invalid_arguments",
     "invalid_token", "mail_scope_denied", "no_token", "not_locked", "ok",
     "pinned_argument_supplied", "policy_deny", "result_too_large", "schema_unusable",
     "storage_unavailable", "submission", "too_many_queued", "unknown_tool",

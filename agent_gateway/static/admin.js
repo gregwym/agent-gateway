@@ -2080,6 +2080,7 @@ function permissionEditor(id, client) {
     const approver = select(approval, tr('Who can approve?', '由谁审批？'), 'connection_approver',
       [...members.map(m => [m.id, m.id]), [conn.household, tr('Any group member', '群组内任意成员')]], conn.approver);
     el(approval, 'small', tr('Applies to all Agents using this connector.', '适用于使用此连接器的所有 Agent。'), 'muted');
+    if (conn.google_confirmation) el(approval, 'small', tr('This person also answers the confirmations Google asks for before some changes, even when the Gateway needs no approval.', '即使网关无需审批，Google 在某些修改前要求的确认也由此人处理。'), 'muted');
     const enrollment = el(approval, 'p', '', 'muted');
     function feedback() {
       mailboxPaths?.visibility(mode.value !== 'none');
@@ -2090,7 +2091,8 @@ function permissionEditor(id, client) {
       const required = (!readSettings.hidden && readApproval.value === 'approval_required') ||
         (!writeSettings.hidden && writeApproval.value === 'approval_required') ||
         (!sendSettings.hidden && ['approval_required', 'keep'].includes(sendApproval.value));
-      approval.hidden = !required && !(mode.value === 'custom' && conn.tools.some(t => t.permissions[client] === 'approval_required'));
+      approval.hidden = !required && !(mode.value === 'custom' && conn.tools.some(t => t.permissions[client] === 'approval_required'))
+        && !(conn.google_confirmation && mode.value !== 'none');
       const eligible = approver.value === conn.household ? members : members.filter(m => m.id === approver.value);
       enrollment.textContent = eligible.some(m => m.passkeys) ? '' : tr('No selected approver has a passkey yet. Register one under Members before approving requests.', '所选审批人尚未注册通行密钥，请先在「群组成员」中注册，再处理审批。');
     }
