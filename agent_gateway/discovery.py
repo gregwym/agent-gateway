@@ -57,6 +57,7 @@ TOOLS = [
                     "same tool once with the original idempotency_key and wait_seconds=0. For approval or long-running "
                     "work, a configured local agw status command with the original token file can wait in the "
                     "background with --wait and let the host's completion callback wake the assistant. "
+                    "Place the original key after -- so a leading hyphen is literal. "
                     "Use that instead of model-driven polling; never resubmit an operation to check its status.",
         input_schema={
             **schema({"tool": text("Shared tool name from gateway_search_tools.", 128),
