@@ -6,7 +6,7 @@ from .oauth import https_url
 from .passkey import Refused
 
 FIELDS = ["url", "service", "auth", "header", "issuer", "client_id", "auth_method", "scope", "client_metadata_url", "oauth_client"]
-SPEC = {"label": "Remote MCP / 远程 MCP", "fields": FIELDS, "secrets": ["token", "client_secret"], "tools": [], "probe": (None, {})}
+SPEC = {"label": ("Remote MCP", "远程 MCP"), "fields": FIELDS, "secrets": ["token", "client_secret"], "tools": [], "probe": (None, {})}
 
 
 def validate_remote_token(token):

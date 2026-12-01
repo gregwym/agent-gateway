@@ -55,8 +55,8 @@ def is_website(conn):
 
 def bundled_profiles():
     return {
-        "amazon-us": ("Amazon US · experimental", WebProfile(origin="https://www.amazon.com", experimental=True)),
-        "weee-orders": ("Weee! · experimental", WebProfile(origin="https://www.weee.com", experimental=True)),
+        "amazon-us": ("Amazon US", WebProfile(origin="https://www.amazon.com", experimental=True)),
+        "weee-orders": ("Weee!", WebProfile(origin="https://www.weee.com", experimental=True)),
     }
 
 
