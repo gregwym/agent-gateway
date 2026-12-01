@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 
-def test_amazon_wrapper_keeps_rotated_cookies_in_account_directory(tmp_path):
+def test_amazon_wrapper_moves_old_state_and_keeps_rotated_cookies(tmp_path):
     wrapper = tmp_path / "start.py"
     shutil.copyfile(Path(__file__).resolve().parents[1] / "connectors/amazon-orders/start.py", wrapper)
     package = tmp_path / "lib/amazonorders_mcp"
@@ -22,11 +22,11 @@ def test_amazon_wrapper_keeps_rotated_cookies_in_account_directory(tmp_path):
         "    return 0\n"
     )
     root = tmp_path / "state"
-    directory = root / "amazon-orders.account"
-    directory.mkdir(parents=True)
+    old = root / "amazon-orders.account.person_a"
+    old.mkdir(parents=True)
     imported, rotated = "synthetic imported cookie", "synthetic rotated cookie"
-    (directory / "cookies.json").write_text(rotated)
-    (directory / "cookies.sha256").write_text(hashlib.sha256(imported.encode()).hexdigest())
+    (old / "cookies.json").write_text(rotated)
+    (old / "cookies.sha256").write_text(hashlib.sha256(imported.encode()).hexdigest())
     env = {**os.environ, "AMAZON_COOKIE_JAR_PATH": str(root / "cookies.json"),
            "AGW_SIDECAR_CONNECTION": "amazon-orders.account", "ORDERS_SESSION_SECRET": imported}
 
@@ -36,6 +36,7 @@ def test_amazon_wrapper_keeps_rotated_cookies_in_account_directory(tmp_path):
     first = run(env)
     jar = root / "amazon-orders.account/cookies.json"
     assert first == {"path": str(jar), "cookies": rotated}
+    assert not old.exists()
     assert run(env) == first
     assert run({**env, "ORDERS_SESSION_SECRET": "replacement cookie"})["cookies"] == "replacement cookie"
     assert not any(path.name.endswith(".person_a") for path in root.iterdir())

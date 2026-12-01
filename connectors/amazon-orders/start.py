@@ -23,6 +23,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 session = os.environ.pop("ORDERS_SESSION_SECRET", "")
 connection = os.environ.pop("AGW_SIDECAR_CONNECTION", None)
 base_jar = Path(os.environ["AMAZON_COOKIE_JAR_PATH"])
+if connection:
+    directory = base_jar.parent / connection
+    # Temporary: the former key included the member ID. Remove once production
+    # shows this connection started on 0.37.0 or later; until then it still moves.
+    previous = list(base_jar.parent.glob(connection + ".*"))
+    if previous:
+        if len(previous) != 1 or directory.exists():
+            sys.exit("ambiguous Amazon Orders state directories")
+        previous[0].rename(directory)
 state = nullcontext(base_jar.parent / connection) if connection else TemporaryDirectory(prefix="amazon-orders-")
 
 with state as directory:
