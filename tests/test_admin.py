@@ -176,7 +176,7 @@ async def test_live_tokens_permissions_and_restart_persistence(tmp_path):
         newer = rotated.json()['token']
         assert (await rpc(origin, token)).status_code == 401
         assert (await rpc(origin, newer)).status_code == 200
-        stale = await http.post('/admin/api/clients/revoke', json={'revision': 0, 'id': 'new-agent'})
+        stale = await admin_post(http, 'clients/revoke', json={'revision': 0, 'id': 'new-agent'})
         assert stale.status_code == 409
     async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, _):
         assert not (tmp_path / 'admin-setup-link').exists()
@@ -356,7 +356,7 @@ async def test_revocation_drains_inflight_calls_and_drafts_are_session_bound(tmp
         # Both clients get their responses independently. Check the order of
         # tool completion and publication on the server.
         order = [(row['event'], row.get('decision') or row.get('detail')) for row in gw.audit()
-                 if row.get('client') == 'slow-agent' or row.get('detail') == 'clients/revoke']
+                 if (row.get('client') == 'slow-agent' or row.get('detail') == 'clients/revoke') and row['event'] != 'admin_confirmed']
         assert order == [('tool_call', 'allow'), ('admin_updated', 'clients/revoke')]
         assert (await rpc(origin, token)).status_code == 401
         draft = (await change(http, 'connections/preview', id='staged', kind='local', owner='person_a', settings={'plugin':'test-notes'})).json()['draft']

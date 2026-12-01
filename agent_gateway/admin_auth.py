@@ -288,3 +288,8 @@ class AdminAuth:
         with self.approver._db() as db:
             db.execute("DELETE FROM admin_sessions WHERE id=?", (digest(token),))
             db.execute("DELETE FROM admin_confirmations WHERE session=?", (digest(token),))
+
+    def logout_all(self):
+        with self.approver._db() as db:
+            db.execute("DELETE FROM admin_sessions")
+            db.execute("DELETE FROM admin_confirmations")

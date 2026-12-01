@@ -45,18 +45,12 @@ def admin_page():
 
 
 def needs_admin_confirmation(operation, body):
-    if operation == "web-operation-rules/decide":
-        return body.get("decision") == "approve"
-    if operation == "web-operation-rules/remove":
-        return True
-    if operation == "permissions/save":
-        return body.get("effect") != "deny"
-    if operation == "permissions/connection":
-        return body.get("access") != "none" or "approver" in body or "mailbox_paths" in body
     # OAuth callbacks can only save drafts started by an authorized, session-bound request.
     return operation in {
-        "members/enroll", "members/rename", "households/rename", "passkeys/remove",
-        "clients/create", "clients/rotate", "tools/restrict",
+        "members/add", "members/remove", "members/enroll", "members/rename", "households/rename", "passkeys/remove",
+        "clients/create", "clients/rotate", "clients/rename", "clients/revoke", "tools/restrict",
+        "connections/rename", "connections/remove", "oauth/revoke",
+        "permissions/save", "permissions/connection", "web-operation-rules/decide", "web-operation-rules/remove",
         "connections/preview", "connections/save", "connections/apply", "oauth/start", "oauth/mcp/start",
         "settings/gmail-oauth", "oauth-clients/save", "oauth-clients/rename", "oauth-clients/remove", "proposals/reject",
         "web-login/start", "web-login/terminate",
@@ -1183,9 +1177,14 @@ class AdminController:
                 session = self.auth.session(token)
                 if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), session["csrf"]):
                     raise Refused("csrf_required")
-                if operation == "auth/logout":
-                    self.auth.logout(token)
-                    await self.website_login.expire(logout=session["id"])
+                if operation in ("auth/logout", "auth/logout-all"):
+                    if operation == "auth/logout-all":
+                        self.auth.logout_all()
+                        if self.website_login.flow:
+                            await self.website_login.expire(logout=self.website_login.flow["session"])
+                    else:
+                        self.auth.logout(token)
+                        await self.website_login.expire(logout=session["id"])
                     response = _json({"ok": True}, 200)
                     response.delete_cookie(cookie_name, path=cookie_path, secure=secure, httponly=True, samesite="strict")
                     return response

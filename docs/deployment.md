@@ -387,8 +387,13 @@ call "$A" gateway_call_tool '{"idempotency_key":"af1bcf8c-22af-4721-bf2e-90dcd82
 ```yaml
 admin:
   state: ../state/admin.enc
-  session_seconds: 1800
+  session_seconds: 34560000
 ```
+
+`admin.session_seconds` 默认和上限均为 34560000 秒（400 天），下限 60 秒；固定到期，不随访问续期。已有 YAML 显式值继续生效。
+查看和退出登录无需通行密钥；更改成员、Agent、连接、授权、权限、网站操作规则和系统设置时须再次用管理员通行密钥确认。
+已确认流程的 OAuth 回调和网站登录后续步骤，以及界面语言变更不重复确认。
+右上角「退出」只撤销当前会话；「设置 → 退出所有设备」撤销全部管理会话。撤销通行密钥会立即使使用该密钥的管理会话失效。
 
 `approvals.origin` 填最终 HTTPS 域名，`server.allowed_hosts`
 填对应的主机名。以 Tailscale Services 发布时，两处都用 Service 的域名。主机端发布 Service 和控制台批准主机后，

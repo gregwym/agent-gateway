@@ -10,7 +10,7 @@ import pytest
 from helpers import prepare
 from passkey_helpers import approval_config
 from service_helpers import free_port, mail_account
-from test_admin import setup, state, web_gateway
+from test_admin import admin_post, setup, state, web_gateway
 from test_connector_mail import mail_connection
 
 pytestmark = pytest.mark.anyio
@@ -69,7 +69,7 @@ async def test_save_failure_has_actionable_code_and_safe_incident(tmp_path, monk
         def fail(_):
             raise failure
         monkeypatch.setattr(gw.app.state.admin.store, 'save', fail)
-        response = await http.post('/admin/api/members/add', json={
+        response = await admin_post(http, 'members/add', json={
             'revision': before['revision'], 'id': 'synthetic-member'})
         assert response.status_code == 500 and response.json()['error'] == code
         incident = response.json()['incident']
