@@ -124,15 +124,16 @@ class RequestStore:
         finally:
             db.close()
 
-    def _sweep(self, db: sqlite3.Connection, now: int) -> None:
+    def _sweep(self, db: sqlite3.Connection, now: int, *, include_approvals=True) -> None:
+        scope = "" if include_approvals else " AND approvers='[]' AND status NOT IN ('pending','approved')"
         db.execute(
-            "UPDATE requests SET status='expired', arguments=NULL, preview=NULL WHERE status IN ('pending','approved','queued') AND expires<=?",
+            "UPDATE requests SET status='expired', arguments=NULL, preview=NULL WHERE status IN ('pending','approved','queued') AND expires<=?" + scope,
             (now,),
         )
         db.execute(
             "DELETE FROM requests WHERE status NOT IN ('pending','approved','queued')"
             " AND COALESCE((SELECT finished FROM task_state WHERE id=requests.id), used,"
-            " CASE WHEN status='expired' THEN expires ELSE decided END, created)<?",
+            " CASE WHEN status='expired' THEN expires ELSE decided END, created)<?" + scope,
             (now - self._retention,),
         )
         db.execute("DELETE FROM dispatch WHERE id NOT IN (SELECT id FROM requests)")
@@ -143,7 +144,7 @@ class RequestStore:
         """Schedule a permitted background call without creating a public approval."""
         now = self._clock()
         with self._db() as db:
-            self._sweep(db, now)
+            self._sweep(db, now, include_approvals=False)
             if key and (existing := self._matching_key(db, request.client_id, request.client_token_sha256, key)):
                 return existing
             if db.execute("SELECT count(*) FROM requests WHERE client=? AND status='queued'", (request.client_id,)).fetchone()[0] >= _MAX_PENDING_PER_CLIENT:

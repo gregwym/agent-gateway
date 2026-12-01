@@ -1,5 +1,6 @@
 'use strict';
 const localeKey = 'gateway.ui-language';
+const builtinKinds = new Set(['gateway_config', 'gateway_diagnostics']);
 function prefersChinese(language) {
   return language === 'zh-CN' || (language !== 'en' && (navigator.language || '').toLowerCase().startsWith('zh'));
 }
@@ -864,7 +865,7 @@ function connections() {
     connectionRowTitle(row, conn, true);
     connectionStatus(el(row, 'td'), conn);
     const actions = el(el(row, 'td'), 'div', undefined, 'actions');
-    if (conn.kind && conn.kind !== 'gateway_config') button(actions, tr('Edit settings', '编辑设置'), () => connectorForm(conn));
+    if (conn.kind && !builtinKinds.has(conn.kind)) button(actions, tr('Edit settings', '编辑设置'), () => connectorForm(conn));
     button(actions, tr('Details', '详情'), () => connectorDetails(conn.id));
   });
 }
@@ -888,7 +889,7 @@ function connectorDetails(id) {
     }
     toolUpdateNotice(content, conn);
     const actions = el(content, 'div', undefined, 'actions');
-    if (conn.kind && conn.kind !== 'gateway_config') button(actions, conn.kind === 'web' ? tr('Check site reachability', '验证网站连通性') : tr('Test connection', '验证连接'), async () => {
+    if (conn.kind && !builtinKinds.has(conn.kind)) button(actions, conn.kind === 'web' ? tr('Check site reachability', '验证网站连通性') : tr('Test connection', '验证连接'), async () => {
       try { await api('connections/test', {id}); }
       catch (error) {
         if (state) {
@@ -900,7 +901,7 @@ function connectorDetails(id) {
       await refresh(); populate();
       notify(conn.kind === 'web' ? tr('Site reachable. Sign-in was not tested.', '网站可达，未验证登录状态。') : remote ? tr('MCP check passed.', 'MCP 验证通过。') : tr('Read check passed.', '读取验证通过。'));
     }, 'primary', tr('Testing connection…', '正在验证连接…'));
-    if (conn.kind !== 'gateway_config') button(actions, tr('Rename', '改名'), () => renameConnector(conn, box));
+    if (!builtinKinds.has(conn.kind)) button(actions, tr('Rename', '改名'), () => renameConnector(conn, box));
     if (conn.kind === 'web') button(actions, tr('API description', 'API 描述'), async () => {
       const initial = await api('web-catalog/view', {id});
       websiteCatalog(conn, initial);
@@ -918,7 +919,7 @@ function connectorDetails(id) {
         notify(result.provider === 'revoked' ? tr('Authorization revoked locally and at the provider.', '已在网关和服务商撤销授权。') : result.provider === 'unsupported' ? tr('Gateway tokens cleared. The provider has no revocation endpoint; remove the grant in its account settings if needed.', '网关 Token 已清除。服务商未提供撤销接口，需要时请在其账号设置中移除授权。') : tr('Gateway tokens cleared. The provider revocation request failed; remove the grant in its account settings.', '网关 Token 已清除。服务商撤销请求失败，请在其账号设置中移除授权。'));
       }), 'danger');
     }
-    if (conn.kind !== 'gateway_config') button(actions, tr('Remove', '移除'), () => confirmAction(tr('Remove connector?', '移除连接器？'), tr('Its tools and permissions will also be removed.', '工具和权限也会一并移除。'), async () => { await mutate('connections/remove', {id}); box.close(); }), 'danger');
+    if (!builtinKinds.has(conn.kind)) button(actions, tr('Remove', '移除'), () => confirmAction(tr('Remove connector?', '移除连接器？'), tr('Its tools and permissions will also be removed.', '工具和权限也会一并移除。'), async () => { await mutate('connections/remove', {id}); box.close(); }), 'danger');
   }
   populate();
 }
@@ -1381,7 +1382,7 @@ function connectorForm(existing, reauthorize = false, proposal) {
   const seed = existing?.settings || proposal?.config || {};
   const box = modal(existing ? tr('Edit connector', '编辑连接器') : tr('Add connector', '添加连接器'));
   const form = el(box, 'form'); form.addEventListener('submit', e => e.preventDefault());
-  const kind = select(form, tr('Service', '服务'), 'kind', Object.entries(state.catalog).filter(([key]) => key !== 'gateway_config' && (key !== 'local' || existing || state.plugins?.some(p => p.kind !== 'web'))).map(([key, spec]) => [key, tr(...spec.label)]), existing?.kind || 'remote'); kind.disabled = Boolean(existing || proposal);
+  const kind = select(form, tr('Service', '服务'), 'kind', Object.entries(state.catalog).filter(([key]) => !builtinKinds.has(key) && (key !== 'local' || existing || state.plugins?.some(p => p.kind !== 'web'))).map(([key, spec]) => [key, tr(...spec.label)]), existing?.kind || 'remote'); kind.disabled = Boolean(existing || proposal);
   const fixed = el(form, 'div', undefined, 'form-grid');
   const name = connectorNameField(fixed, existing?.id || proposal?.config.id || ''); name.disabled = !!existing; name.readOnly = !!proposal;
   const owner = select(fixed, tr('Account owner', '账号所有者'), 'owner', [...state.members.map(m => [m.id, m.id]), ...state.households.map(h => [h.id, tr('Group: ', '群组共享：') + h.id])], existing?.owner || state.owner); owner.disabled = !!existing;

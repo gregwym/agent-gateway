@@ -59,7 +59,10 @@ CATALOG = {
     "gateway_config": {"label": ("Gateway configuration", "网关配置"), "fields": [], "secrets": [],
                        "tools": [("read", "read"), ("provision", "provision")],
                        "writes": {"provision"}, "probe": (None, {})},
+    "gateway_diagnostics": {"label": ("Gateway diagnostics", "网关排障"), "fields": [], "secrets": [],
+                            "tools": [("inspect", "inspect"), ("audit", "audit")], "probe": (None, {})},
 }
+BUILTIN_KINDS = ("gateway_config", "gateway_diagnostics")
 
 
 def managed_config(cfg):
@@ -81,15 +84,15 @@ class ManagedStore:
     def reconcile(self, state):
         from .catalog_sync import sync_catalog
         cfg, lock, values = self.effective(state)
-        if cfg.admin.owner is not None and not any(kind_of(conn) == "gateway_config" for conn in cfg.connections):
-            name, suffix = "gateway_config", 1
-            occupied = {conn.id for conn in cfg.connections}
-            while name in occupied:
-                name = f"gateway_config-{suffix}"
-                suffix += 1
-            conn, _ = make_connection({"id": name, "kind": "gateway_config", "owner": cfg.admin.owner},
-                                      cfg, values)
-            cfg = cfg.model_copy(update={"connections": [*cfg.connections, conn]})
+        for kind in BUILTIN_KINDS:
+            if cfg.admin.owner is not None and not any(kind_of(conn) == kind for conn in cfg.connections):
+                name, suffix = kind, 1
+                occupied = {conn.id for conn in cfg.connections}
+                while name in occupied:
+                    name = f"{kind}-{suffix}"
+                    suffix += 1
+                conn, _ = make_connection({"id": name, "kind": kind, "owner": cfg.admin.owner}, cfg, values)
+                cfg = cfg.model_copy(update={"connections": [*cfg.connections, conn]})
         cfg, lock, metadata, reports = sync_catalog(cfg, lock, state.get("bundled_catalog", {}))
         result = copy.deepcopy(state)
         result["config"] = managed_config(cfg)
@@ -194,7 +197,8 @@ def kind_of(conn):
     command = " ".join(conn.command)
     for needle, kind in (("connectors.imap_mail", "imap"),
                          ("connectors.caldav_calendar", "caldav"), ("connectors.gmail", "gmail"),
-                         ("connectors.gateway_config", "gateway_config")):
+                         ("connectors.gateway_config", "gateway_config"),
+                         ("connectors.gateway_diagnostics", "gateway_diagnostics")):
         if needle in command:
             return kind
     return None
@@ -360,7 +364,7 @@ def make_connection(body, cfg, values, *, gmail_email=None, plugins=None):
 
     if kind == "remote":
         return make_remote(name, owner, account, settings, provided, previous, values, credential_ref)
-    if kind == "gateway_config" and (not cfg.admin or owner != cfg.admin.owner or any(
+    if kind in BUILTIN_KINDS and (not cfg.admin or owner != cfg.admin.owner or any(
             conn.id != name and kind_of(conn) == kind for conn in cfg.connections)):
         raise Refused("invalid_configuration_connector", 400)
     fresh = {}
