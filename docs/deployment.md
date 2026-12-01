@@ -48,8 +48,10 @@ docker compose pull
 ```
 
 **镜像由 CI 构建。** `master` 上每个通过验收的 commit 都会发布一对镜像（amd64 与 arm64），tag 为
-`<pyproject 版本>-<commit 前 12 位>`，例如 `0.19.5-e12687a40e83`；对应 Actions 运行的摘要里也列出了完整镜像名。
-tag 和 commit 一一对应，不会被覆盖，也没有浮动的 `latest`。`deploy/` 用和镜像同一个 commit 的版本。
+`<pyproject 版本>-<commit 前 12 位>`，例如 `0.19.5-e12687a40e83`。tag 和 commit 一一对应，不会被覆盖。
+两个固定 tag 都发布后，CI 再把两个镜像的 `latest` 指向它们，所以 `latest` 是最近一次发布成功的 `master` commit；
+按需更新的主机可以用它（见第 12 节）。对应 Actions 运行的摘要里列出了这四个镜像名和各自的索引摘要。
+`deploy/` 用和镜像同一个 commit 的版本。
 用 `docker compose up --no-build` 启动已拉取的镜像。不设这两个变量时 Compose 退回本机构建
 （`docker compose build`），只用于开发。
 
@@ -908,5 +910,44 @@ docker compose up -d --no-build
 回滚：把两个变量改回上一版的 tag，再 `docker compose up -d --no-build`。旧 tag 一直保留在 ghcr.io 上。
 0.21.0 以前的版本读不了含 sidecar 连接（清单带 `socket`）的 `admin.enc`：回滚到这些版本前，先在网页删除这类连接，
 或者换回升级前备份的 `admin.enc`。
+
+### 按需更新（`latest`）
+
+不想每次换版都改 tag 的主机，把两个镜像设成 `latest`：
+
+```sh
+echo "AGW_IMAGE=ghcr.io/gregwym/agent-gateway:latest" >> .env
+echo "AGW_BROWSER_IMAGE=ghcr.io/gregwym/agent-gateway-browser:latest" >> .env
+```
+
+合并到 `master` 不会让主机自动换版。要换版时执行一次 `docker compose pull && docker compose up -d --no-build`
+（或部署工具里等价的 update），网关、浏览器和同一镜像的 Amazon Orders 侧车一起换到最近一次发布。
+侧车靠 `--profile amazon-orders` 启动的主机，`pull` 和 `up` 都要带上这个 profile，否则侧车留在旧版。
+
+两个 `latest` 是先后写入的，不是同时切换。换版前后各核对一次：
+
+```sh
+# 换版前：两行的 revision 相同，是要上线的 commit；摘要等于该 commit 运行摘要里的固定 tag
+for image in ghcr.io/gregwym/agent-gateway ghcr.io/gregwym/agent-gateway-browser; do
+  echo "$image $(docker buildx imagetools inspect "$image:latest" --format \
+    '{{.Manifest.Digest}} {{index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.revision"}}')"
+done
+# 换版后：每个容器所用镜像的 RepoDigests 含上面的摘要
+for c in $(docker compose ps -aq); do
+  echo "$(docker inspect --format '{{.Name}}' "$c")" \
+    "$(docker image inspect --format '{{.RepoDigests}}' "$(docker inspect --format '{{.Image}}' "$c")")"
+done
+```
+
+revision 不同或摘要对不上，说明这次发布还没跑完：等该 commit 的 Actions 运行结束，再更新一次。
+换版后某个容器的 RepoDigests 为空或仍是旧摘要，说明它还在用旧镜像（例如漏了 profile）。
+换版前先跑第二段，记下运行中的摘要作为回退点。两个 commit 之间 `deploy/` 有改动或 Connector 版本变了时，
+只 pull 和 up 不够，按第 12 节开头的步骤处理 Compose、`check` 和 `lock`。
+
+回退有两种办法，回退到的版本都要能读当前数据（同上面的回滚说明）：
+
+- 合并一个回退 commit，等它发布后再按需更新一次；
+- 等不及时，把两个镜像临时改成回退点的 `<镜像>@<摘要>`（或对应的固定 tag），再 `docker compose up -d --no-build`，
+  修好后改回 `latest`。
 
 依赖版本锁在 `requirements.txt`（带哈希）。升级依赖 = 重新生成该文件并跑完整测试，不要在镜像里放开版本。

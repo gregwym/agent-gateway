@@ -10,7 +10,9 @@ permissions:
 
 concurrency:
   group: acceptance-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A master run publishes and moves both `latest` tags. A newer push waits for it instead of
+  # cancelling it after only one tag has moved.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   test:
@@ -100,7 +102,7 @@ jobs:
           cache-from: type=gha,scope=browser-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=browser-${{ matrix.arch }}
 
-  # One tag per image that serves both architectures.
+  # One tag per image that serves both architectures, then `latest` for both.
   publish-manifest:
     needs: publish
     runs-on: ubuntu-latest
@@ -124,9 +126,23 @@ jobs:
           for image in "$GATEWAY" "$BROWSER"; do
             docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
           done
+          # Only once both fixed tags exist, so a host that pulls `latest` gets one commit for both.
+          for image in "$GATEWAY" "$BROWSER"; do
+            docker buildx imagetools create -t "${image%:*}:latest" "$image"
+          done
           {
             echo "### Published"
             echo
             echo "AGW_IMAGE=$GATEWAY"
             echo "AGW_BROWSER_IMAGE=$BROWSER"
+            echo
+            echo "| Image | Index digest |"
+            echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
+          for image in "$GATEWAY" "$BROWSER"; do
+            fixed=$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}')
+            latest=$(docker buildx imagetools inspect "${image%:*}:latest" --format '{{.Manifest.Digest}}')
+            # shellcheck disable=SC2016 # the backticks are Markdown
+            printf '| `%s` | `%s` |\n' "$image" "$fixed" "${image%:*}:latest" "$latest" >> "$GITHUB_STEP_SUMMARY"
+            [ "$fixed" = "$latest" ] || { echo "::error::${image%:*}:latest is $latest, not $fixed"; exit 1; }
+          done
