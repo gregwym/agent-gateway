@@ -82,7 +82,6 @@ Agent Gateway 是一个自托管的 MCP Proxy。它让多个 Agent 通过统一�
 | IMAP + SMTP | 同一连接提供邮件读写、分页、批量操作和发送；按 IMAP 文件夹限制 Agent 访问；SMTP 暂不支持附件发送 |
 | CalDAV | 只读日历、事件与冲突检查；列表有数量限制，无续页 |
 | Gmail | 共用系统 OAuth 客户端；每个账号单独授权并可按标签限制 Agent 访问。默认只读；可选发送和邮件整理，包括已读、星标、标签、移动、归档和废纸篓；无搜索续页、批量读取或永久删除 |
-| Reminders | 实验性只读 EventKit helper；依赖 macOS 会话与系统授权，列表无续页 |
 | OAuth | Gmail 及通用上游 MCP OAuth 已实现，包括发现、PKCE、刷新及撤销；网关客户端 OAuth 尚未实现 |
 
 现有自动验收使用模拟账号、隔离的替身服务、虚拟 WebAuthn 认证器及容器。

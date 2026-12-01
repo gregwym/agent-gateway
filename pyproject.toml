@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-gateway"
-version = "0.34.2"
+version = "0.35.0"
 description = "A small self-hosted MCP gateway for a household: per-person identity, tool allowlists, credential isolation, audit."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,11 +30,9 @@ dependencies = [
 connectors = ["IMAPClient>=4.1,<5", "caldav>=3.7,<4"]
 # The one-time Google consent helper. For a computer with a browser, not for the gateway host.
 gmail-auth = ["google-auth-oauthlib>=1.2,<2"]
-# The Reminders connector, which runs natively on macOS.
-macos = ["pyobjc-framework-EventKit>=10; sys_platform == 'darwin'"]
 # The tests run the connectors against real local servers: pymap (IMAP) and Radicale (CalDAV).
 dev = [
-    "agent-gateway[connectors,gmail-auth,macos]",
+    "agent-gateway[connectors,gmail-auth]",
     "pytest>=8",
     "pymap>=0.36,<0.37",
     "Radicale>=3.5,<4",

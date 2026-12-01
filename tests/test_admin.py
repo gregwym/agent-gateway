@@ -8,7 +8,7 @@ import anyio
 import httpx2
 import pytest
 
-from helpers import TOKEN_A, prepare, running_gateway
+from helpers import TOKEN_A, install_notes_plugin, prepare, running_gateway
 from passkey_helpers import Authenticator, approval_config
 from service_helpers import free_port
 
@@ -188,25 +188,26 @@ async def test_live_tokens_permissions_and_restart_persistence(tmp_path):
 
 
 async def test_connector_review_probe_restrictions_and_encrypted_secret(tmp_path):
+    install_notes_plugin(tmp_path)
     async with web_gateway(tmp_path) as (gw, http, origin, path):
         await setup(http, origin, path)
-        bad = await change(http, 'connections/preview', id='work', kind='demo', owner='person_a', command=['sh'])
+        bad = await change(http, 'connections/preview', id='work', kind='local', owner='person_a', settings={'plugin':'test-notes'}, command=['sh'])
         assert bad.status_code == 400
-        preview = await change(http, 'connections/preview', id='work', kind='demo', owner='person_a')
+        preview = await change(http, 'connections/preview', id='work', kind='local', owner='person_a', settings={'plugin':'test-notes'})
         assert preview.status_code == 200, preview.text
         draft = preview.json()['draft']
         assert len(preview.json()['definitions']) == 3
         assert (await change(http, 'connections/apply', draft=draft)).status_code == 400
-        assert (await change(http, 'connections/apply', draft=draft, reviewed=True)).status_code == 200
+        assert (await change(http, 'connections/apply', draft=draft, reviewed=True, tools=preview.json()['tools'])).status_code == 200
         assert (await http.post('/admin/api/connections/test', json={'id': 'work'})).status_code == 200
         visible = (await rpc(origin, TOKEN_A)).json()['result']['tools']
-        assert 'work_list' not in {t['name'] for t in visible}
-        assert (await change(http, 'permissions/save', client='agent-a', connection='work', tool='work_list', effect='allow')).status_code == 200
-        limited = await change(http, 'tools/restrict', connection='work', tool='work_list', pin={'folder':'family'}, allow_values={})
+        assert 'work_list_notes' not in {t['name'] for t in visible}
+        assert (await change(http, 'permissions/save', client='agent-a', connection='work', tool='work_list_notes', effect='allow')).status_code == 200
+        limited = await change(http, 'tools/restrict', connection='work', tool='work_list_notes', pin={'folder':'family'}, allow_values={})
         assert limited.status_code == 200
-        reply = (await rpc(origin, TOKEN_A, 'tools/call', {'name':'work_list','arguments':{}})).json()
+        reply = (await rpc(origin, TOKEN_A, 'tools/call', {'name':'work_list_notes','arguments':{}})).json()
         assert 'family note kept by person_a' in reply['result']['content'][0]['text']
-        bad = await change(http, 'tools/restrict', connection='work', tool='work_list', pin={'unknown':'x'}, allow_values={})
+        bad = await change(http, 'tools/restrict', connection='work', tool='work_list_notes', pin={'unknown':'x'}, allow_values={})
         assert bad.status_code == 400
         # Listing tools is not a mailbox login. Wrong credentials may be staged,
         # but the UI labels account checks separately; secrets are never echoed.
@@ -338,6 +339,7 @@ async def test_failed_save_is_atomic_and_configuration_change_invalidates_approv
 
 
 async def test_revocation_drains_inflight_calls_and_drafts_are_session_bound(tmp_path):
+    install_notes_plugin(tmp_path)
     async with web_gateway(tmp_path) as (gw, http, origin, path):
         key, _ = await setup(http, origin, path)
         token = (await change(http, 'clients/create', id='slow-agent', household='household')).json()['token']
@@ -357,9 +359,20 @@ async def test_revocation_drains_inflight_calls_and_drafts_are_session_bound(tmp
                  if row.get('client') == 'slow-agent' or row.get('detail') == 'clients/revoke']
         assert order == [('tool_call', 'allow'), ('admin_updated', 'clients/revoke')]
         assert (await rpc(origin, token)).status_code == 401
-        draft = (await change(http, 'connections/preview', id='staged', kind='demo', owner='person_a')).json()['draft']
+        draft = (await change(http, 'connections/preview', id='staged', kind='local', owner='person_a', settings={'plugin':'test-notes'})).json()['draft']
         async with httpx2.AsyncClient(base_url=origin, headers={'Origin':origin}) as second:
             await login(second, key, origin)
             assert (await change(second, 'connections/apply', draft=draft, reviewed=True)).status_code == 409
         await change(http, 'members/add', id='someone')
         assert (await change(http, 'connections/apply', draft=draft, reviewed=True)).status_code == 409
+
+
+async def test_retired_connector_types_are_absent_and_cannot_be_created(tmp_path):
+    async with web_gateway(tmp_path) as (_, http, origin, path):
+        await setup(http, origin, path)
+        view = await state(http)
+        assert not {"demo", "reminders"} & view["catalog"].keys()
+        for kind in ("demo", "reminders"):
+            response = await change(http, "connections/preview", id="retired", kind=kind, owner="person_a")
+            assert response.status_code == 400 and response.json()["error"] == "invalid_connector"
+        assert not any(c["id"] == "retired" for c in (await state(http))["connections"])

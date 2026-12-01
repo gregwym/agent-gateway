@@ -1,0 +1,134 @@
+server:
+  host: 127.0.0.1
+  port: 8080
+  allowed_hosts: []
+  max_result_bytes: 8000000
+audit:
+  path: ../state/audit/audit.jsonl
+  retention_days: 90
+secrets:
+  path: ../secrets/secrets.enc
+  key_file: ../key/master.key
+lock_file: tools.lock.json
+approvals:
+  origin: http://localhost:8080
+  store: ../state/approvals.sqlite
+principals:
+- person_a
+- person_b
+- household
+shared:
+- household
+clients:
+- id: openclaw-shared
+  principal: household
+  token_sha256: PASTE_HASH_FROM_agw_token
+- id: mausbot-person-a
+  principal: person_a
+  token_sha256: PASTE_HASH_FROM_agw_token
+- id: mausbot-person-b
+  principal: person_b
+  token_sha256: PASTE_HASH_FROM_agw_token
+connections:
+- id: notes-a
+  service: notes
+  account: person_a
+  owner: person_a
+  transport: stdio
+  command:
+  - python
+  - /config/demo_connector.py
+  env:
+    DEMO_ACCOUNT: person_a
+  secret_env:
+    DEMO_API_KEY: notes_key_a
+  timeout_seconds: 30
+  tools:
+  - upstream: list_notes
+    name: a_notes_list
+    access: read
+  - upstream: get_note
+    name: a_notes_get
+    access: read
+  - upstream: add_note
+    name: a_notes_add
+  - upstream: list_notes
+    name: a_family_notes
+    pin:
+      folder: family
+    access: read
+- id: notes-b
+  service: notes
+  account: person_b
+  owner: person_b
+  transport: stdio
+  command:
+  - python
+  - /config/demo_connector.py
+  env:
+    DEMO_ACCOUNT: person_b
+  secret_env:
+    DEMO_API_KEY: notes_key_b
+  tools:
+  - upstream: list_notes
+    name: b_notes_list
+    access: read
+  - upstream: get_note
+    name: b_notes_get
+    access: read
+- id: notes-house
+  service: notes
+  account: household
+  owner: household
+  transport: stdio
+  command:
+  - python
+  - /config/demo_connector.py
+  env:
+    DEMO_ACCOUNT: household
+  secret_env:
+    DEMO_API_KEY: notes_key_house
+  tools:
+  - upstream: list_notes
+    name: house_notes_list
+    allow_values:
+      folder:
+      - family
+    access: read
+policy:
+- principals:
+  - person_a
+  connection: notes-a
+  tools:
+  - a_notes_list
+  - a_notes_get
+  effect: allow
+- principals:
+  - person_a
+  connection: notes-a
+  tools:
+  - a_notes_add
+  effect: approval_required
+- principals:
+  - person_b
+  connection: notes-b
+  tools:
+  - b_notes_list
+  - b_notes_get
+  effect: allow
+- principals:
+  - household
+  - person_b
+  connection: notes-a
+  tools:
+  - a_family_notes
+  effect: allow
+  cross_account: true
+- principals:
+  - person_a
+  - person_b
+  - household
+  connection: notes-house
+  tools:
+  - house_notes_list
+  effect: allow

@@ -15,7 +15,7 @@ import anyio
 import httpx2
 import pytest
 import yaml
-from helpers import TOKEN_A, TOKEN_B, TOKEN_HOUSE, agent, text_of, tool_names
+from helpers import CONNECTOR, TOKEN_A, TOKEN_B, TOKEN_HOUSE, agent, text_of, tool_names
 from mcp import MCPError
 from passkey_helpers import wait_for_approval, Authenticator, Page, request_id_in
 from test_admin import admin_post
@@ -44,7 +44,7 @@ def deployed(*, admin=False):
             docker("volume", "create", volume)
         docker("run", "--rm", "--network", "none", "--user", "0:0", *mounts, "--entrypoint", "python", image,
                "-c", "import os; [os.chown('/'+p,10001,10001) for p in ('config','key','secrets','state')]")
-        config = yaml.safe_load((Path(__file__).resolve().parent.parent / "deploy/gateway.example.yaml").read_text())
+        config = yaml.safe_load((Path(__file__).resolve().parent.parent / "tests/fixtures/notes-gateway.yaml").read_text())
         tokens = {"person_a": TOKEN_A, "person_b": TOKEN_B, "household": TOKEN_HOUSE}
         for client in config["clients"]:
             client["token_sha256"] = hash_token(tokens[client["principal"]])
@@ -57,6 +57,11 @@ from pathlib import Path
 from agent_gateway.credentials import EncryptedFileStore
 os.umask(0o077)
 Path('/config/gateway.yaml').write_text(json.dumps(json.load(sys.stdin)))
+plugins=Path('/config/plugins'); plugins.mkdir()
+(plugins/'test-notes.json').write_text(json.dumps({'id':'test-notes','label':'Test notes','kind':'stdio',
+    'command':[sys.executable,'/config/demo_connector.py'],
+    'env':{'DEMO_ACCOUNT':'person_a','DEMO_API_KEY':'fake-container-secret',
+           'DEMO_TOOLS':'list_notes get_note add_note'}}))
 EncryptedFileStore.create_key(Path('/key/master.key'))
 store=EncryptedFileStore(Path('/secrets/secrets.enc'),Path('/key/master.key'))
 for name in ('notes_key_a','notes_key_b','notes_key_house'):
@@ -64,6 +69,9 @@ for name in ('notes_key_a','notes_key_b','notes_key_house'):
 """
         docker("run", "--rm", "-i", "--network", "none", *mounts, "--entrypoint", "python", image, "-c", seed,
                input=json.dumps(config))
+        docker("run", "--rm", "-i", "--network", "none", *mounts, "--entrypoint", "python", image,
+               "-c", "import sys; from pathlib import Path; Path('/config/demo_connector.py').write_text(sys.stdin.read())",
+               input=Path(CONNECTOR).read_text())
         docker("run", "--rm", "--network", "none", *mounts, image, "lock", "--write")
         docker("run", "--rm", "--network", "none", *mounts, image, "check")
         protected = [arg for part, volume in volumes.items()
@@ -104,6 +112,10 @@ async def test_hardened_image_identity_restart_approval_and_connector_recovery()
 import os
 from pathlib import Path
 assert os.getuid()==10001
+import importlib.util
+assert importlib.util.find_spec('agent_gateway.demo_connector') is None
+assert importlib.util.find_spec('agent_gateway.connectors.reminders_eventkit') is None
+assert not Path('/app/examples/demo_connector.py').exists()
 status=Path('/proc/self/status').read_text()
 assert int(next(line.split()[1] for line in status.splitlines() if line.startswith('CapEff:')),16)==0
 for directory in ('/config','/key','/secrets'):
@@ -121,13 +133,13 @@ p=Path('/state/write-probe'); p.write_text('test'); p.unlink()
         url = f"{base}/mcp"
         async with agent(url, TOKEN_A) as a, agent(url, TOKEN_B) as b, agent(url, TOKEN_HOUSE) as shared:
             assert await tool_names(a) == await tool_names(b) == await tool_names(shared) == {'gateway_search_tools', 'gateway_search_connections', 'gateway_call_tool'}
-            assert 'notes_list_notes' in text_of(await a.call_tool('gateway_search_tools', {}))
+            assert 'service_notes_list_notes' in text_of(await a.call_tool('gateway_search_tools', {}))
             for other in (b, shared):
-                restricted = json.loads(text_of(await other.call_tool('gateway_search_connections', {'tool': 'notes_list_notes', 'query': 'notes-a'})))
+                restricted = json.loads(text_of(await other.call_tool('gateway_search_connections', {'tool': 'service_notes_list_notes', 'query': 'notes-a'})))
                 variants = restricted['connections'][0]['variants']
                 assert len(variants) == 1 and variants[0]['id'] == 'a_family_notes'
                 assert 'folder' not in variants[0]['inputSchema']['properties']
-                assert (await other.call_tool('gateway_call_tool', {'idempotency_key': 'list-notes', 'tool': 'notes_list_notes', 'connection': 'notes-a', 'arguments': {'folder': 'inbox'}})).is_error
+                assert (await other.call_tool('gateway_call_tool', {'idempotency_key': 'list-notes', 'tool': 'service_notes_list_notes', 'connection': 'notes-a', 'arguments': {'folder': 'inbox'}})).is_error
             with pytest.raises(MCPError):
                 await b.call_tool("a_notes_list", {})
             assert not (await a.call_tool("a_notes_list", {"folder": "inbox"})).is_error
@@ -168,7 +180,7 @@ for p in Path('/proc').iterdir():
     if not p.name.isdigit(): continue
     try:
         args=(p/'cmdline').read_bytes().split(b'\\0')
-        if b'examples/demo_connector.py' in args and b'DEMO_ACCOUNT=person_a' in (p/'environ').read_bytes().split(b'\\0'):
+        if b'/config/demo_connector.py' in args and b'DEMO_ACCOUNT=person_a' in (p/'environ').read_bytes().split(b'\\0'):
             os.kill(int(p.name),signal.SIGKILL)
             break
     except (FileNotFoundError,ProcessLookupError): pass
@@ -200,15 +212,15 @@ async def test_web_onboarding_in_readonly_container_and_state_survives_restart()
             created = await admin_post(http, 'clients/create', json={'revision':0,'id':'web-agent','household':'household'})
             assert created.status_code == 200, created.text
             token = created.json()['token']
-            preview = await admin_post(http, 'connections/preview', json={'revision':1,'id':'web-notes','owner':'person_a','kind':'demo'})
+            preview = await admin_post(http, 'connections/preview', json={'revision':1,'id':'web-notes','owner':'person_a','kind':'local','settings':{'plugin':'test-notes'}})
             assert preview.status_code == 200, preview.text
-            applied = await admin_post(http, 'connections/apply', json={'revision':1,'draft':preview.json()['draft'],'reviewed':True})
+            applied = await admin_post(http, 'connections/apply', json={'revision':1,'draft':preview.json()['draft'],'reviewed':True,'tools':preview.json()['tools']})
             assert applied.status_code == 200, applied.text
             async with agent(base + '/mcp', token, Host='localhost') as client:
                 assert await tool_names(client) == {"gateway_search_tools", "gateway_search_connections", "gateway_call_tool"}
                 assert json.loads(text_of(await client.call_tool('gateway_search_tools', {})))['total'] == 0
             granted = await admin_post(http, 'permissions/save', json={'revision':2,'client':'web-agent',
-                'connection':'web-notes','tool':'web_notes_list','effect':'allow'})
+                'connection':'web-notes','tool':'web_notes_list_notes','effect':'allow'})
             assert granted.status_code == 200, granted.text
             cookies = http.cookies
         docker('restart', name)
@@ -223,8 +235,9 @@ async def test_web_onboarding_in_readonly_container_and_state_survives_restart()
             assert any(c['id']=='web-notes' for c in saved.json()['connections'])
             assert token not in saved.text
         async with agent(base + '/mcp', token, Host='localhost') as client:
-            assert 'notes_list_notes' in text_of(await client.call_tool('gateway_search_tools', {}))
-            result = await client.call_tool('gateway_call_tool', {'idempotency_key': 'list-web-notes', 'tool': 'notes_list_notes', 'connection': 'web-notes', 'arguments': {'folder':'inbox'}})
+            found = json.loads(text_of(await client.call_tool('gateway_search_tools', {'connection':'web-notes'})))
+            (listed,) = found['tools']
+            result = await client.call_tool('gateway_call_tool', {'idempotency_key': 'list-web-notes', 'tool': listed['name'], 'connection': 'web-notes', 'arguments': {'folder':'inbox'}})
             assert not result.is_error and 'person_a' in text_of(result)
         check = "from pathlib import Path; assert not Path('/state/admin-setup-link').exists(); assert Path('/state/admin.enc').stat().st_mode & 0o777 == 0o600"
         docker('exec', name, 'python', '-c', check)
@@ -283,6 +296,9 @@ async def test_sidecar_container_runs_connectors_without_gateway_data():
         docker("volume", "create", name)
         docker("run", "--rm", "--network", "none", "--user", "0:0", *mount, "--entrypoint", "python", image,
                "-c", f"import os; os.chown({sockets!r}, 10001, 10001); os.chmod({sockets!r}, 0o700)")
+        docker("run", "--rm", "-i", "--network", "none", *mount, "--entrypoint", "python", image,
+               "-c", "import sys; from pathlib import Path; Path(sys.argv[1]).write_text(sys.stdin.read())",
+               f"{sockets}/demo_connector.py", input=Path(CONNECTOR).read_text())
         docker("run", "-d", "--name", name, "--network", "none", *hardened, "--init", *mount,
                "-e", "HOME=/sidecar-home", "-e", "SIDECAR_PRIVATE=sidecar-only",
                "--entrypoint", "python", image, "-m", "agent_gateway.sidecar", f"{sockets}/control.sock")
@@ -302,7 +318,7 @@ for _ in range(75):
         break
     time.sleep(.2)
 conn = ConnectionCfg(id='notes', service='notes', account='person_a', owner='person_a', transport='stdio',
-                     command=[sys.executable, '-m', 'agent_gateway.demo_connector'], env={'DEMO_ACCOUNT': 'person_a'},
+                     command=[sys.executable, sys.argv[2]], env={'DEMO_ACCOUNT': 'person_a'},
                      secret_env={'DEMO_API_KEY': 'notes_key'}, socket=sys.argv[1], tools=[])
 async def main():
     async with open_client(conn, {'notes_key': 'fake-sidecar-secret'}) as client:
@@ -310,7 +326,7 @@ async def main():
 anyio.run(main)
 """
         dump = docker("run", "--rm", "--network", "none", *hardened, *mount, "--entrypoint", "python", image,
-                      "-c", probe, f"{sockets}/control.sock")
+                      "-c", probe, f"{sockets}/control.sock", f"{sockets}/demo_connector.py")
         # It ran in the sidecar, with the sidecar's minimal environment and this connection's credential.
         assert "HOME=/sidecar-home" in dump and "DEMO_API_KEY=fake-sidecar-secret" in dump
         assert "SIDECAR_PRIVATE" not in dump

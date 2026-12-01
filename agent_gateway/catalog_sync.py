@@ -19,7 +19,6 @@ MODULES = {
     "agent_gateway.connectors.caldav_calendar": "caldav",
     "agent_gateway.connectors.gmail": "gmail",
     "agent_gateway.connectors.gateway_config": "gateway_config",
-    "agent_gateway.demo_connector": "demo",
 }
 
 
@@ -33,10 +32,7 @@ def bundled_kind(conn):
         return None
     if any(key in conn.env or key in conn.secret_env for key in ("PYTHONPATH", "PYTHONHOME")):
         return None
-    kind = MODULES.get(conn.command[2])
-    if kind == "demo" and (conn.env.get("DEMO_VARIANT", "1") != "1" or conn.env.get("DEMO_VARIANT_FILE")):
-        return None
-    return kind
+    return MODULES.get(conn.command[2])
 
 
 def bundled_manifest(conn):
@@ -59,14 +55,11 @@ def bundled_manifest(conn):
     elif kind == "caldav":
         from .connectors.caldav_calendar import build_tools
         tools = [t.as_mcp() for t in build_tools(SimpleNamespace(zone=ZoneInfo(conn.env.get("CALDAV_TIMEZONE", "UTC"))))]
-    elif kind == "gateway_config":
+    else:
         from .connectors.gateway_config import definitions
         tools = definitions()
-    else:
-        from .demo_connector import tool_definitions
-        tools = tool_definitions()
     definitions = {t.name: definition_of(t) for t in tools}
-    writes = CATALOG[kind].get("writes", {"add_note"} if kind == "demo" else set())
+    writes = CATALOG[kind].get("writes", set())
     return {name: {"definition": definitions[name], "suffix": suffix, "access": "write" if name in writes else "read"}
             for name, suffix in catalog_tools(conn)}
 

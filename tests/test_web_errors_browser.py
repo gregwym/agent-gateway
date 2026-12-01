@@ -32,7 +32,7 @@ async def test_connection_failure_stays_on_card_and_other_errors_stay_on_page(tm
         details = page.get_by_role('dialog')
         await details.get_by_role('button', name=t('Test connection', '验证连接'), exact=True).click()
         await playwright.expect(card.get_by_role('alert')).to_contain_text(t('rejected the username or password', '拒绝了用户名或密码'))
-        await playwright.expect(card).to_contain_text(t('Read check failed', '读取验证失败'))
+        await playwright.expect(card).to_contain_text(t('MCP check failed', 'MCP 验证失败'))
         await page.reload()
         await page.get_by_role('link', name=t('Connectors', '连接器'), exact=True).click()
         await playwright.expect(card.get_by_role('alert')).to_be_visible()

@@ -136,9 +136,9 @@ async def test_delegate_approval_to_member_or_household_without_changing_owner(t
         assert (await wait(origin, TOKEN_HOUSE, third))['status'] == 'succeeded'
         assert (await change(http, 'permissions/connection', client='shared-agent', connection='notes-a', access='read_write', approver='missing')).json()['error'] == 'invalid_connection_approver'
         # Editing the connector must preserve its independent approval authority.
-        preview = await change(http, 'connections/preview', id='notes-a', kind='demo', owner='person_a')
+        preview = await change(http, 'connections/preview', id='notes-a', kind='local', owner='person_a', settings={'plugin':'test-notes'})
         assert preview.status_code == 200
-        assert (await change(http, 'connections/apply', draft=preview.json()['draft'], reviewed=True)).status_code == 200
+        assert (await change(http, 'connections/apply', draft=preview.json()['draft'], reviewed=True, tools=preview.json()['tools'])).status_code == 200
         conn = next(c for c in (await state(http))['connections'] if c['id'] == 'notes-a')
         assert conn['approver'] == 'household' and conn['owner'] == 'person_a'
 

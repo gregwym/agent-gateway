@@ -90,9 +90,9 @@ async def test_fixed_list_search_paging_and_connection_selected_execution(tmp_pa
             assert await tool_names(a) == await tool_names(b) == CORE
             found = await search(a, 'tools', query='list_notes')
             assert len(found['tools']) == 1
-            assert found['tools'][0]['name'] == 'notes_list_notes'
+            assert found['tools'][0]['name'] == 'service_notes_list_notes'
             assert found['tools'][0]['connection_count'] == 2
-            connections = await search(a, 'connections', tool='notes_list_notes')
+            connections = await search(a, 'connections', tool='service_notes_list_notes')
             assert [c['connection'] for c in connections['connections']] == ['notes-a', 'notes-house']
             assert 'notes-b' not in json.dumps(connections)
             house = connections['connections'][1]['variants'][0]
@@ -109,15 +109,15 @@ async def test_fixed_list_search_paging_and_connection_selected_execution(tmp_pa
                 offset = part['next_offset']
             assert names == [t['name'] for t in all_tools['tools']]
             for conn, owner in [('notes-a', 'person_a'), ('notes-house', 'household')]:
-                result = await execute(a, 'notes_whoami', conn, {})
+                result = await execute(a, 'service_notes_whoami', conn, {})
                 assert not result.is_error and owner in text_of(result)
             with pytest.raises(MCPError, match='Unknown tool'):
-                await execute(a, 'notes_whoami', 'notes-b', {})
+                await execute(a, 'service_notes_whoami', 'notes-b', {})
             with pytest.raises(MCPError, match='Unknown tool'):
-                await execute(a, 'notes_whoami', 'notes-a', {}, variant='b_whoami')
-            assert (await execute(a, 'notes_list_notes', 'notes-house', {'folder': 'inbox'})).is_error
+                await execute(a, 'service_notes_whoami', 'notes-a', {}, variant='b_whoami')
+            assert (await execute(a, 'service_notes_list_notes', 'notes-house', {'folder': 'inbox'})).is_error
             assert (await a.call_tool('gateway_search_tools', {'limit': 0})).is_error
-            assert (await a.call_tool('gateway_call_tool', {'tool': 'notes_whoami', 'connection': 'notes-a', 'arguments': {}, 'approved': True})).is_error
+            assert (await a.call_tool('gateway_call_tool', {'tool': 'service_notes_whoami', 'connection': 'notes-a', 'arguments': {}, 'approved': True})).is_error
             # Previous clients may continue calling their cached names, with the same checks.
             assert 'person_a' in text_of(await a.call_tool('a_whoami', {}))
         calls = [row for row in gw.audit() if row.get('upstream_tool') == 'whoami' and row.get('decision') == 'allow']
@@ -132,15 +132,15 @@ async def test_restricted_variants_hide_pins_and_never_let_the_caller_override_t
     raw['policy'].append({'principals': ['household'], 'connection': 'notes-a', 'tools': ['a_inbox'], 'effect': 'allow', 'cross_account': True})
     async with running_gateway(await prepare(tmp_path, raw)) as gw:
         async with agent(gw.url, TOKEN_HOUSE) as client:
-            found = await search(client, 'connections', tool='notes_list_notes', query='notes-a')
+            found = await search(client, 'connections', tool='service_notes_list_notes', query='notes-a')
             variants = found['connections'][0]['variants']
             assert len(variants) == 2
             assert next(v for v in variants if v['id'] == 'a_family_notes')['description'] == 'Read the family notes only.'
             assert all('folder' not in v['inputSchema']['properties'] for v in variants)
-            assert (await execute(client, 'notes_list_notes', 'notes-a', {})).is_error
-            result = await execute(client, 'notes_list_notes', 'notes-a', {}, variant='a_family_notes')
+            assert (await execute(client, 'service_notes_list_notes', 'notes-a', {})).is_error
+            result = await execute(client, 'service_notes_list_notes', 'notes-a', {}, variant='a_family_notes')
             assert not result.is_error and 'family' in text_of(result)
-            assert (await execute(client, 'notes_list_notes', 'notes-a', {'folder': 'inbox'}, variant='a_family_notes')).is_error
+            assert (await execute(client, 'service_notes_list_notes', 'notes-a', {'folder': 'inbox'}, variant='a_family_notes')).is_error
 
 
 async def test_discovery_updates_without_reloading_and_approvals_bind_connection_and_arguments(tmp_path):
@@ -163,23 +163,23 @@ async def test_discovery_updates_without_reloading_and_approvals_bind_connection
             # No tools/list request here: discovery immediately uses the latest grants.
             found = await search(client, 'tools', query='add_note')
             assert len(found['tools']) == 1 and found['tools'][0]['connection_count'] == 2
-            assert all(c['variants'][0]['approval_required'] for c in (await search(client, 'connections', tool='notes_add_note'))['connections'])
+            assert all(c['variants'][0]['approval_required'] for c in (await search(client, 'connections', tool='service_notes_add_note'))['connections'])
             args = {'folder': 'inbox', 'text': 'one exact approved operation'}
-            request = await execute(client, 'notes_add_note', 'notes-a', args, idempotency_key='approved-note')
+            request = await execute(client, 'service_notes_add_note', 'notes-a', args, idempotency_key='approved-note')
             first = request_id_in(text_of(request))
             assert (await Page(origin, origin).decide('approve', first, key, origin=origin))[0] == 200
-            other = await execute(client, 'notes_add_note', 'notes-house', args)
+            other = await execute(client, 'service_notes_add_note', 'notes-house', args)
             assert other.is_error and request_id_in(text_of(other)) != first
-            changed = await execute(client, 'notes_add_note', 'notes-a', {**args, 'text': 'different content'})
+            changed = await execute(client, 'service_notes_add_note', 'notes-a', {**args, 'text': 'different content'})
             assert changed.is_error and request_id_in(text_of(changed)) != first
             result = await wait_for_approval(client, 'approved-note')
             assert result.structured_content['status'] == 'succeeded' and result.content[1].text == 'added'
-            assert (await execute(client, 'notes_add_note', 'notes-a', args, idempotency_key='approved-note')).structured_content['status'] == 'succeeded'
+            assert (await execute(client, 'service_notes_add_note', 'notes-a', args, idempotency_key='approved-note')).structured_content['status'] == 'succeeded'
             for conn in ['notes-a', 'notes-house']:
                 assert (await change(http, 'permissions/connection', client='discovery-agent', connection=conn, access='none')).status_code == 200
             assert (await search(client, 'tools'))['total'] == 0
             with pytest.raises(MCPError):
-                await execute(client, 'notes_list_notes', 'notes-a', {'folder': 'inbox'})
+                await execute(client, 'service_notes_list_notes', 'notes-a', {'folder': 'inbox'})
 
 
 async def test_watch_works_for_direct_calls_and_keeps_them_private(tmp_path, monkeypatch):
@@ -194,7 +194,7 @@ async def test_watch_works_for_direct_calls_and_keeps_them_private(tmp_path, mon
     async with web_gateway(tmp_path, path=await prepare(tmp_path, raw), port=port) as (_gw, http, origin, path):
         await setup(http, origin, path)
         async with agent(origin + '/mcp', TOKEN_A) as client, agent(origin + '/mcp', TOKEN_B) as other:
-            reply = await execute(client, 'notes_list_notes', 'notes-a', {'folder': 'inbox'}, wait_seconds=0)
+            reply = await execute(client, 'service_notes_list_notes', 'notes-a', {'folder': 'inbox'}, wait_seconds=0)
             info = reply.structured_content
             assert not reply.is_error and info['status'] == 'queued' and 'approval_url' not in info
             request_id = info['idempotency_key']
@@ -204,7 +204,7 @@ async def test_watch_works_for_direct_calls_and_keeps_them_private(tmp_path, mon
             assert (await Page(origin, origin).view(request_id))[0] == 404
             with pytest.raises(MCPError):
                 await wait_for_approval(other, request_id, 0)
-            needs_approval = await execute(client, 'notes_add_note', 'notes-a',
+            needs_approval = await execute(client, 'service_notes_add_note', 'notes-a',
                                            {'folder': 'inbox', 'text': 'approval cannot be bypassed'}, background=True)
             assert needs_approval.structured_content['status'] == 'pending'
             assert 'approval_url' in needs_approval.structured_content
@@ -227,7 +227,7 @@ async def test_background_call_is_cancelled_if_grant_changes_before_dispatch(tmp
     async with web_gateway(tmp_path, path=await prepare(tmp_path, raw), port=port) as (_gw, http, origin, path):
         await setup(http, origin, path)
         async with agent(origin + '/mcp', TOKEN_A) as client:
-            queued = await execute(client, 'notes_list_notes', 'notes-a', {'folder': 'inbox'}, background=True)
+            queued = await execute(client, 'service_notes_list_notes', 'notes-a', {'folder': 'inbox'}, background=True)
             assert queued.structured_content['status'] == 'queued'
             removed = await change(http, 'permissions/connection', client='agent-a', connection='notes-a', access='none')
             assert removed.status_code == 200, removed.text

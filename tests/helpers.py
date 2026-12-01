@@ -2,7 +2,7 @@
 
 Nothing is mocked. Each test gets its own config directory, secret store and
 audit log; the gateway runs under uvicorn exactly as `agw serve` runs it, and
-upstreams are `examples/demo_connector.py` subprocesses (one per account).
+upstreams are `tests/fixtures/demo_connector.py` subprocesses (one per account).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from agent_gateway.lock import Lock
 from agent_gateway.server import SERVE_OPTIONS, Gateway, build_app
 
 ROOT = Path(__file__).resolve().parent.parent
-CONNECTOR = str(ROOT / "examples" / "demo_connector.py")
+CONNECTOR = str(ROOT / "tests" / "fixtures" / "demo_connector.py")
 
 TOKEN_A = "agw_test-token-for-person-a-000000000000000000"
 TOKEN_B = "agw_test-token-for-person-b-111111111111111111"
@@ -51,12 +51,24 @@ def notes_connection(conn_id: str, owner: str, secret: str, tools: list[dict[str
         "account": owner,
         "owner": owner,
         "transport": "stdio",
+        "plugin": "test-notes",
         "command": [sys.executable, CONNECTOR],
         "env": {"DEMO_ACCOUNT": owner, **env},
         "secret_env": {"DEMO_API_KEY": secret},
         "timeout_seconds": 10,
-        "tools": tools,
+        "tools": [{**t, **({"access": "read"} if t["upstream"] in ("list_notes", "get_note") and "access" not in t else {})} for t in tools],
     }
+
+
+def install_notes_plugin(directory):
+    plugins = directory / "plugins"
+    plugins.mkdir(exist_ok=True)
+    (plugins / "test-notes.json").write_text(json.dumps({
+        "id": "test-notes", "label": "Test notes", "kind": "stdio",
+        "command": [sys.executable, CONNECTOR],
+        "env": {"DEMO_ACCOUNT": "person_a", "DEMO_API_KEY": "synthetic-test-credential",
+                "DEMO_TOOLS": "list_notes get_note add_note"},
+    }))
 
 
 def base_config() -> dict[str, Any]:

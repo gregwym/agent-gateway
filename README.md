@@ -64,13 +64,12 @@ connection, then search within it so the Agent sees only relevant tool schemas.
 | `gateway_search_tools` | Find tools and parameter schemas for the selected connection |
 | `gateway_call_tool` | Call a tool on a selected connection |
 
-Example `tools/call` parameters using the demo configuration:
+Example `tools/call` parameters for a configured mailbox:
 
 ```json
-{"name":"gateway_search_connections","arguments":{"query":"notes-a"}}
-{"name":"gateway_search_tools","arguments":{"connection":"notes-a","query":"add_note"}}
-{"name":"gateway_call_tool","arguments":{"idempotency_key":"340a7ed1-5d9f-4238-935d-23f3c87ccbb8","tool":"notes_add_note","connection":"notes-a","arguments":{"folder":"inbox","text":"Example note"}}}
-{"name":"gateway_call_tool","arguments":{"idempotency_key":"340a7ed1-5d9f-4238-935d-23f3c87ccbb8"}}
+{"name":"gateway_search_connections","arguments":{"query":"mail"}}
+{"name":"gateway_search_tools","arguments":{"connection":"icloud-mail-a","query":"list_messages"}}
+{"name":"gateway_call_tool","arguments":{"idempotency_key":"example-mail-list-1","tool":"mail_list_messages","connection":"icloud-mail-a","arguments":{"mailbox":"INBOX","limit":10}}}
 ```
 
 Searches operate on metadata, not account contents. Both support `query`, `offset`
@@ -121,7 +120,6 @@ compatibility with every provider or physical authenticator.
 | IMAP + SMTP | Search, paginated listing, message and attachment reads, batch reads, read/star flags, move/archive/trash, send | One connection per account; SMTP sending has no attachment support |
 | CalDAV | List calendars and events, read events, check conflicts | Read-only; event listing has a result limit and no continuation cursor |
 | Gmail | Search and read; optional labels, read/star, move, archive, trash/restore, and sending | No search continuation, batch reading, or permanent deletion |
-| Apple Reminders | List reminder lists and reminders, read details | Experimental, read-only; requires a macOS helper and local authorization |
 
 IMAP reads use `EXAMINE` and `BODY.PEEK`, so reading does not mark mail as seen.
 Pagination uses an in-memory UID snapshot; new arrivals need a new listing, and
@@ -163,28 +161,18 @@ python3 -m venv .venv
 pip install -e '.[connectors]'
 
 mkdir -p run/config
-cp deploy/gateway.example.yaml run/config/gateway.yaml
+cp deploy/gateway.web.example.yaml run/config/gateway.yaml
 export AGW_CONFIG=run/config/gateway.yaml
-
-agw token            # run for each demo client; put the hashes in gateway.yaml
 agw secret init
-agw secret set notes_key_a
-agw secret set notes_key_b
-agw secret set notes_key_house
-
-agw lock             # inspect the tool definitions before accepting them
-agw lock --write
-agw check
 agw serve
 ```
 
-The demo secrets can contain arbitrary test values. The configuration deliberately
-refuses to start until its token hashes and secrets have been supplied. It includes
-multiple clients and accounts for testing isolation without external services.
+Open the private setup link created on first start. Add accounts and agents
+from the admin page.
 
 Configure a client with:
 
-- Endpoint: `http://127.0.0.1:8080/mcp` for a local demo; an HTTPS endpoint for remote use.
+- Endpoint: `http://127.0.0.1:8080/mcp` for local use; an HTTPS endpoint for remote use.
 - Transport: Streamable HTTP.
 - Header: `Authorization: Bearer <gateway-client-token>`.
 
@@ -208,8 +196,8 @@ direct-send grants require approval until explicitly changed.
   container instead and holds only its own connection's credentials.
 - A shared agent token provides one permission set for everyone using it. Tool
   arguments and prompts cannot establish an end-user identity.
-- Gmail OAuth defaults to provider-enforced read-only access. Sending and organizing are opt-in. The Gmail `gmail.modify` scope also permits sending upstream; the Gateway exposes only the selected tools and still requires Agent grants. IMAP app passwords and
-  EventKit permissions can permit writes even when the gateway grants only reads.
+- Gmail OAuth defaults to provider-enforced read-only access. Sending and organizing are opt-in. The Gmail `gmail.modify` scope also permits sending upstream; the Gateway exposes only the selected tools and still requires Agent grants. IMAP app passwords and other
+  upstream credentials can permit writes even when the gateway grants only reads.
 - Tool results can contain prompt injection. The gateway enforces access boundaries
   but does not interpret content or control the agent's downstream data handling.
 - TLS is provided by a reverse proxy or encrypted private network. General rate

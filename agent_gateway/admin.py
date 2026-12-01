@@ -335,7 +335,7 @@ class AdminController:
                     "secret_headers": conn.secret_headers,
                     "oauth_ref": conn.oauth_ref,
                 })
-            elif kind_of(conn) != "demo":
+            else:
                 conn = previous.model_copy(update={
                     "env": previous.env | conn.env,
                     "secret_env": previous.secret_env | conn.secret_env,
@@ -355,8 +355,6 @@ class AdminController:
                         for name in upstreams:
                             state["locks"].get(conn.id, {}).pop(name, None)
                             state.get("bundled_catalog", {}).get(conn.id, {}).pop(name, None)
-            else:
-                conn, added = previous, {}
             _, _, values = self.store.effective(state)
             if conn == previous and all(values.get(key) == value for key, value in added.items()):
                 return {"saved": True, "revision": state["revision"], "id": conn.id}
