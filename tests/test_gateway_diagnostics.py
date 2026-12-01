@@ -4,6 +4,7 @@ import secrets
 import time
 from urllib.parse import parse_qs, urlsplit
 
+import anyio
 import httpx2
 import pytest
 
@@ -154,6 +155,10 @@ async def test_oauth_status_and_bounded_audit_are_read_only(tmp_path, monkeypatc
         upstream.query = parse_qs(urlsplit(start.json()["url"]).query)
         assert (await apply(http, await consent_complete(http, upstream))).status_code == 200
         token = await grant(http)
+        remote = gw.app.state.runtime.gateway.upstreams["authorized"]
+        with anyio.fail_after(10):
+            await remote._settled.wait()
+        assert remote._client is not None
         calls_before, requests_before = len(upstream.calls), len(upstream.requests)
         vault = gw.app.state.admin.oauth
         encrypted_before = vault.file._path.read_bytes()
