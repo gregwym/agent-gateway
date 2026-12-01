@@ -19,6 +19,7 @@ MODULES = {
     "agent_gateway.connectors.caldav_calendar": "caldav",
     "agent_gateway.connectors.gmail": "gmail",
     "agent_gateway.connectors.gateway_config": "gateway_config",
+    "agent_gateway.connectors.gateway_diagnostics": "gateway_diagnostics",
 }
 
 
@@ -55,6 +56,9 @@ def bundled_manifest(conn):
     elif kind == "caldav":
         from .connectors.caldav_calendar import build_tools
         tools = [t.as_mcp() for t in build_tools(SimpleNamespace(zone=ZoneInfo(conn.env.get("CALDAV_TIMEZONE", "UTC"))))]
+    elif kind == "gateway_diagnostics":
+        from .connectors.gateway_diagnostics import definitions
+        tools = definitions()
     else:
         from .connectors.gateway_config import definitions
         tools = definitions()
