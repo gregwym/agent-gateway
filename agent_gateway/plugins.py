@@ -15,7 +15,7 @@ from .config import ENV_NAME, NAME
 _logger = logging.getLogger("agent_gateway")
 MANIFEST_ENV = "AGW_CLI_MANIFEST"
 IMAGE_PLUGINS_ENV = "AGW_IMAGE_PLUGINS_DIR"
-SPEC = {"label": "Local connector / 本地连接器", "fields": ["plugin"], "secrets": [],
+SPEC = {"label": ("Stdio MCP", "Stdio MCP"), "fields": ["plugin"], "secrets": [],
         "tools": [], "probe": (None, {})}
 
 

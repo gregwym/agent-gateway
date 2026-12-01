@@ -145,6 +145,9 @@ async def test_browser_setup_members_agents_connector_review_permissions_and_log
                 await playwright.expect(page.get_by_text(t('Advanced OAuth settings', 'OAuth 高级设置'))).not_to_be_visible()
                 service = page.get_by_label(t('Service', '服务'), exact=True)
                 await playwright.expect(service).to_have_value('remote')
+                labels = await service.locator('option').all_inner_texts()
+                assert {t('Remote MCP', '远程 MCP'), t('Website', '网站'), t('Mail (IMAP + SMTP)', '邮箱（IMAP + SMTP）')} <= set(labels)
+                assert not any(' / ' in label or t('远程', 'Remote') in label for label in labels), labels
                 assert await service.locator('option').last.get_attribute('value') == 'demo'
                 if not zh:
                     await service.select_option('web')
@@ -298,8 +301,10 @@ async def test_amazon_session_file_create_and_rotate(tmp_path, monkeypatch):
             await page.get_by_role('button', name='Create administrator passkey').click()
             await page.get_by_role('link', name='Connectors', exact=True).click()
             await page.get_by_role('button', name='Add connector', exact=True).click()
-            await page.get_by_label('Service', exact=True).select_option('local')
-            await page.get_by_label('Installed connector', exact=True).select_option('amazon-orders')
+            await page.get_by_label('Service', exact=True).select_option(label='Stdio MCP')
+            installed = page.get_by_label('Installed connector', exact=True)
+            await playwright.expect(installed.locator('option')).to_have_text(['Amazon Orders'])
+            await installed.select_option('amazon-orders')
             await page.get_by_label('Connector name', exact=True).fill('orders')
             picker = page.get_by_label('Browser session JSON', exact=True)
             await playwright.expect(picker).to_have_attribute('type', 'file')

@@ -615,7 +615,7 @@ OAuth 的 access token、refresh token、客户端信息及发现的元数据保
 ### 连接器扩展
 
 主机管理员在 Gateway 配置文件旁的 `plugins/` 放置 JSON 清单（可通过 `admin.plugins_dir` 改路径）。
-文件名为 `<id>.json`，`version` 默认为 1。打开或刷新「连接器 → 添加连接器」，从「本地连接器」或「网站」
+文件名为 `<id>.json`，`version` 默认为 1。打开或刷新「连接器 → 添加连接器」，从「Stdio MCP」或「网站」
 选择扩展，填写凭据，审阅工具，再在「权限」里授权。安装新清单无需重启。已保存连接保留其创建时的清单；
 更新或移除清单不会悄悄改变现有连接，可新增连接来评估新版本，再移除旧连接。
 
@@ -673,10 +673,10 @@ stdio MCP 示例：
 }
 ```
 
-网关连到这个 Unix socket，把命令、参数和这条连接的环境变量（含它的凭据）发给 sidecar。sidecar 按本地连接器的方式启动程序：
+网关连到这个 Unix socket，把命令、参数和这条连接的环境变量（含它的凭据）发给 sidecar。sidecar 按网关启动 Stdio MCP 的方式启动程序：
 同样的最小环境，同样的退出流程。之后双方转发 MCP 消息。一次 socket 连接对应一个进程，任一端断开，进程就结束。
 sidecar 不挂载 `/config`、`/secrets`、`/key`、`/state`，连接器只拿到自己这一份凭据。
-socket 文件存在时，这个扩展才出现在「本地连接器」里。
+socket 文件存在时，这个扩展才出现在「Stdio MCP」里。
 
 能连上 socket 的进程可以在 sidecar 里运行任意命令，所以 socket 卷只挂给网关和这个 sidecar。
 命名卷第一次挂载时沿用镜像里同一路径的属主，派生镜像要先建好目录（写在 `USER` 之前）：
@@ -721,7 +721,7 @@ networks:
    uvx --python 3.12 --from "agent-gateway[session-export] @ https://github.com/gregwym/agent-gateway/archive/GATEWAY_COMMIT.tar.gz" agw-export-session amazon-orders ./amazon-session.json
    ```
 
-3. 「连接器 → 添加连接器 → 本地连接器」选「Amazon Orders」，在「浏览器会话 JSON」选择文件，点「预览工具」。
+3. 「连接器 → 添加连接器 → Stdio MCP」选「Amazon Orders」，在「浏览器会话 JSON」选择文件，点「预览工具」。
 4. 在「审阅工具」中只勾选 `get_orders`、`get_order`、`get_tracking` 和 `check_session`。
    网关默认把 `check_session` 标为「写入」。将它的「操作类型」改成「读取」，确认四项都是「读取」后应用。
    用管理员 Passkey 应用后删除本地文件。在「权限」中给 Agent 设为「只读」。

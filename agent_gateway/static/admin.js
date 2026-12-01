@@ -812,7 +812,7 @@ function settingsTable(parent, key, label, headings, entries, searchText, addRow
   }
   search.addEventListener('input', filter); filter();
 }
-function serviceLabel(conn) { return state.plugins?.find(p => p.id === conn.settings?.plugin)?.label || state.catalog[conn.kind]?.label || tr('Custom connector', '自定义连接器'); }
+function serviceLabel(conn) { return state.plugins?.find(p => p.id === conn.settings?.plugin)?.label || (state.catalog[conn.kind] ? tr(...state.catalog[conn.kind].label) : tr('Custom connector', '自定义连接器')); }
 function connectionRowTitle(row, conn, showMailbox = false) {
   const name = el(row, 'th'); name.scope = 'row';
   el(name, 'strong', conn.id);
@@ -1382,7 +1382,7 @@ function connectorForm(existing, reauthorize = false, proposal) {
   const seed = existing?.settings || proposal?.config || {};
   const box = modal(existing ? tr('Edit connector', '编辑连接器') : tr('Add connector', '添加连接器'));
   const form = el(box, 'form'); form.addEventListener('submit', e => e.preventDefault());
-  const kind = select(form, tr('Service', '服务'), 'kind', Object.entries(state.catalog).filter(([key]) => key !== 'gateway_config' && (key !== 'local' || existing || state.plugins?.some(p => p.kind !== 'web'))).map(([key, spec]) => [key, spec.label]), existing?.kind || 'remote'); kind.disabled = Boolean(existing || proposal);
+  const kind = select(form, tr('Service', '服务'), 'kind', Object.entries(state.catalog).filter(([key]) => key !== 'gateway_config' && (key !== 'local' || existing || state.plugins?.some(p => p.kind !== 'web'))).map(([key, spec]) => [key, tr(...spec.label)]), existing?.kind || 'remote'); kind.disabled = Boolean(existing || proposal);
   const fixed = el(form, 'div', undefined, 'form-grid');
   const name = connectorNameField(fixed, existing?.id || proposal?.config.id || ''); name.disabled = !!existing; name.readOnly = !!proposal;
   const owner = select(fixed, tr('Account owner', '账号所有者'), 'owner', [...state.members.map(m => [m.id, m.id]), ...state.households.map(h => [h.id, tr('Group: ', '群组共享：') + h.id])], existing?.owner || state.owner); owner.disabled = !!existing;
@@ -1404,7 +1404,7 @@ function connectorForm(existing, reauthorize = false, proposal) {
     if (['local', 'web'].includes(kind.value)) {
       const web = kind.value === 'web';
       const options = (state.plugins || []).filter(p => web === (p.kind === 'web')).map(p =>
-        [p.id, web ? p.label : p.label + ' · ' + (p.kind === 'stdio' ? 'stdio MCP' : 'CLI')]);
+        [p.id, web || p.kind === 'stdio' ? p.label : p.label + ' · CLI']);
       if (web) options.push(['custom-website', tr('Other website', '其他网站')]);
       if (existing && !options.some(([id]) => id === existing.settings.plugin)) options.push([existing.settings.plugin, existing.settings.plugin]);
       settings.plugin = select(dynamic, web ? tr('Website', '网站') : tr('Installed connector', '已安装的连接器'), 'plugin', options, existing?.settings.plugin || options[0]?.[0]);
