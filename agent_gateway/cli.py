@@ -6,6 +6,7 @@
     agw token                           mint a client token and its hash
     agw secret -c gateway.yaml init|set NAME|rm NAME|list
     agw approval -c gateway.yaml enroll PERSON|passkeys|forget ID|requests|cancel ID
+    agw status KEY --url MCP_URL --token-file PATH [--wait]
 
 Host administration commands run locally. The stage command delivers credentials to an existing proposal.
 """
@@ -420,6 +421,14 @@ def main(argv: list[str] | None = None) -> int:
     p_stage.add_argument("--intake-token-stdin", action="store_true",
                          help="read a one-time intake token on the first line before the credentials JSON")
     p_stage.set_defaults(func=cmd_stage)
+
+    from .client_status import cmd_status
+    p_status = sub.add_parser("status", help="read an operation with its original caller's token")
+    p_status.add_argument("key", help="the original idempotency_key returned by the gateway")
+    p_status.add_argument("--url", required=True, help="gateway HTTPS MCP URL")
+    p_status.add_argument("--token-file", required=True, help="private file containing the original caller's token")
+    p_status.add_argument("--wait", action="store_true", help="wait locally until the operation reaches a final status")
+    p_status.set_defaults(func=cmd_status)
 
     args = parser.parse_args(argv)
     os.umask(0o077)  # whatever these commands write (lock file, secret store, audit log) is owner-only

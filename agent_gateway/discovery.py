@@ -52,9 +52,12 @@ TOOLS = [
         name=CALL_TOOL,
         description="Execute a permitted tool: generate a new idempotency_key for each intended operation and pass "
                     "tool, connection and arguments. Reuse the same key if a response is lost. "
-                    "Set wait_seconds to limit the wait or background=true to return immediately. Share any approval_url with the approver; "
+                    "wait_seconds is one short wait of at most 25 seconds; background=true returns immediately. Share any approval_url with the approver; "
                     "the Gateway runs the action after Passkey approval. To get status and results, call this "
-                    "same tool with the original idempotency_key and optional wait_seconds or background.",
+                    "same tool once with the original idempotency_key and wait_seconds=0. For approval or long-running "
+                    "work, a configured local agw status command with the original token file can wait in the "
+                    "background with --wait and let the host's completion callback wake the assistant. "
+                    "Use that instead of model-driven polling; never resubmit an operation to check its status.",
         input_schema={
             **schema({"tool": text("Shared tool name from gateway_search_tools.", 128),
                       "connection": text("Connection ID from gateway_search_connections.", 48),
