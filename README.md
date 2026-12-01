@@ -52,6 +52,17 @@ aggregate service data, or call an LLM. It uses the official
   calls finish.
 - **Audit.** Records include client, connection, tool, outcome and timing. They omit
   argument values, message bodies and tool results.
+- **Read-only diagnostics.** Grant a dedicated Agent read access to the built-in
+  `gateway_diagnostics` connector. `gateway_diagnostics_inspect` reads approval,
+  permission, queue and OAuth metadata. Select `connection` to include parameter
+  schema shapes without fixed values, examples or descriptions. Optional `client`
+  and `tool` selectors narrow the output. `tool` requires `connection`.
+  `gateway_diagnostics_audit` filters the existing safe audit view by `client`,
+  `connection` and `result`, bounded to 200 records, 2 MiB and 8 files.
+  Its returned timestamp range describes the returned records. Existing missing
+  audit categories remain tracked in [#36](https://github.com/gregwym/agent-gateway/issues/36).
+  Both tools start denied. A diagnostics-only Agent has no business, provisioning
+  or approval rights. Unknown refresh history is returned as `null`.
 
 ## Discover and call tools
 

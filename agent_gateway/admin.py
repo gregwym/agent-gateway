@@ -18,7 +18,7 @@ from . import __version__, admin_rename, audit_history, google_confirmation, mai
 from .admin_auth import AdminAuth, COOKIE
 from .admin_web_login import WebsiteLogin
 from .admin_config import (
-    CATALOG, CONNECTION_ACCESS, ManagedStore, catalog_additions, connection_access,
+    BUILTIN_KINDS, CATALOG, CONNECTION_ACCESS, ManagedStore, catalog_additions, connection_access,
     extend_catalog_tools, kind_of, mailbox_metadata, make_connection, settings_of, tool_access,
 )
 from .auth import StaticTokenVerifier, hash_token, new_token
@@ -632,7 +632,7 @@ class AdminController:
             return {"ok": True}
         if operation == "connections/test":
             conn = next((c for c in self.runtime.gateway.cfg.connections if c.id == body.get("id")), None)
-            if not conn or kind_of(conn) not in CATALOG or kind_of(conn) == "gateway_config":
+            if not conn or kind_of(conn) not in CATALOG or kind_of(conn) in BUILTIN_KINDS:
                 raise Refused("unsupported_connector", 400)
             probe, arguments = CATALOG[kind_of(conn)]["probe"]
             values = self.runtime.gateway.secrets
@@ -811,7 +811,7 @@ class AdminController:
             return {**result, "id": new, **({"sign_in_required": True} if administrator else {})}
         if operation in {"connections/save", "connections/preview", "connections/rename", "connections/remove"}:
             existing = next((c for c in self.runtime.gateway.cfg.connections if c.id == body.get("id")), None)
-            if body.get("kind") == "gateway_config" or (existing and kind_of(existing) == "gateway_config"):
+            if body.get("kind") in BUILTIN_KINDS or (existing and kind_of(existing) in BUILTIN_KINDS):
                 raise Refused("invalid_configuration_connector", 400)
         if operation == "members/add":
             if body.get("shared") is True:

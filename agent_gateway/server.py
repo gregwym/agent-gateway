@@ -209,8 +209,9 @@ class Gateway:
         self.scrubber = Scrubber([*secrets.values(), *signing_keys], (lambda: oauth.sensitive) if oauth else None)
         from .catalog_sync import bundled_kind
         from .connectors.gateway_config import ConfigConnection
+        from .connectors.gateway_diagnostics import DiagnosticsConnection
 
-        self.upstreams: dict[str, Upstream | ConfigConnection] = {}
+        self.upstreams: dict[str, Upstream | ConfigConnection | DiagnosticsConnection] = {}
         self.routes: dict[str, ToolRoute] = {}
 
         for conn in cfg.connections:
@@ -224,6 +225,8 @@ class Gateway:
                          "AGW_MAIL_EVENTS_MAILBOX": conn.id} if targets else None
             if bundled_kind(conn) == "gateway_config":
                 self.upstreams[conn.id] = ConfigConnection(conn, config_provisioning)
+            elif bundled_kind(conn) == "gateway_diagnostics":
+                self.upstreams[conn.id] = DiagnosticsConnection(conn, config_provisioning)
             else:
                 self.upstreams[conn.id] = Upstream(conn, own, lock, audit, oauth, web_sessions, state_dir, extra)
             for tool in conn.tools:
