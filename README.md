@@ -109,6 +109,28 @@ approval. Clients that support
 [MCP Tasks](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks)
 and URL elicitation can also follow the original call through the protocol.
 
+For a local background wait, install this repository on the Agent's computer
+and run the client command with the **same Agent token** that submitted the call:
+
+```sh
+agw status 'original-idempotency-key' --wait \
+  --url https://gateway.example.ts.net/mcp \
+  --token-file '/private/path/to/agent-token'
+```
+
+The command only queries the saved operation. It waits through approval and
+execution, then prints the Gateway response as JSON. Without `--wait`, it takes
+one snapshot. Each request waits up to 20 seconds; `--wait` has no overall time
+limit. Approval expiry still applies. Exit codes are 0 for success or an active
+snapshot, 1 for an unsuccessful terminal state, and 2 for a client/query error.
+An error querying progress does not establish whether the business action ran.
+Keep the original key when checking again.
+
+With OpenBot local scripts, start this command in the background and arrange
+the host's completion callback for both successful and failed exits. Share the
+approval link and end the assistant turn; let the command wait instead of
+repeated model calls. See [client setup and credential handling](docs/deployment.md#本地后台等待).
+
 Use **Members → Add member** to add someone and create a private Passkey link.
 For an existing member, use **Get passkey link**. The link works once for 15 minutes.
 The recipient registers on their own device; the key is active immediately.

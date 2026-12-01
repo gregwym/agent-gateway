@@ -16,7 +16,8 @@ from .google_confirmation import supported as google_confirmation_supported
 KEY_PROPERTY = {"type": "string", "pattern": r"^[A-Za-z0-9._~-]{1,128}$",
                 "description": "Use a new UUID for each operation. Reuse it on retries and when checking the result."}
 WAIT_PROPERTY = {"type": "integer", "minimum": 0, "maximum": 25, "default": 20,
-                 "description": "Maximum time to wait for a result. Use 0 to return immediately."}
+                 "description": "Seconds for this one short wait (maximum 25). Use 0 for a snapshot. "
+                                "For background waiting, use the configured local agw status command."}
 BACKGROUND_PROPERTY = {"type": "boolean", "default": False,
                        "description": "Return immediately. Approval requirements still apply."}
 WATCH_VALIDATOR = Draft202012Validator({
@@ -190,7 +191,10 @@ class ApprovalDispatcher:
                 people = " or ".join(self.store.identity_label(person) for person in json.loads(row["approvers"]))
                 message += f" Ask {people} to use their Passkey at {data['approval_url']}."
         if status in ACTIVE:
-            message += " Call gateway_call_tool with only the same idempotency_key to get the result."
+            message += (" With a configured local CLI and the original token file, run agw status with this "
+                        "idempotency_key and --wait in a background process, then use the host's completion "
+                        "callback to wake the assistant. Otherwise, check once with gateway_call_tool and "
+                        "only the same idempotency_key (wait_seconds=0); do not resubmit the operation.")
         if status == "execution_unknown":
             message += " The operation may already have run. Verify the upstream state before taking any further action."
         if result is None and (status in ("succeeded", "failed") or outcome == "google_denied"):
