@@ -149,6 +149,9 @@ async def test_browser_setup_members_agents_connector_review_permissions_and_log
                 assert {t('Remote MCP', '远程 MCP'), t('Website', '网站'), t('Mail (IMAP + SMTP)', '邮箱（IMAP + SMTP）')} <= set(labels)
                 assert not any(' / ' in label or t('远程', 'Remote') in label for label in labels), labels
                 assert await service.locator('option').last.get_attribute('value') == 'demo'
+                await service.select_option('web')
+                sites = await page.get_by_label(t('Website', '网站'), exact=True).locator('option').all_inner_texts()
+                assert t('Weee! · experimental', 'Weee! · 实验功能') in sites, sites
                 if not zh:
                     await service.select_option('web')
                     await page.get_by_label('Website', exact=True).select_option('weee-orders')

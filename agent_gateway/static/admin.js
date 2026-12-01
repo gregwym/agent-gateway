@@ -1404,7 +1404,7 @@ function connectorForm(existing, reauthorize = false, proposal) {
     if (['local', 'web'].includes(kind.value)) {
       const web = kind.value === 'web';
       const options = (state.plugins || []).filter(p => web === (p.kind === 'web')).map(p =>
-        [p.id, web || p.kind === 'stdio' ? p.label : p.label + ' · CLI']);
+        [p.id, p.label + (p.experimental ? tr(' · experimental', ' · 实验功能') : p.kind === 'cli' ? ' · CLI' : '')]);
       if (web) options.push(['custom-website', tr('Other website', '其他网站')]);
       if (existing && !options.some(([id]) => id === existing.settings.plugin)) options.push([existing.settings.plugin, existing.settings.plugin]);
       settings.plugin = select(dynamic, web ? tr('Website', '网站') : tr('Installed connector', '已安装的连接器'), 'plugin', options, existing?.settings.plugin || options[0]?.[0]);
