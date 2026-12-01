@@ -2,6 +2,7 @@
 import json
 import secrets
 import time
+from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
 import anyio
@@ -212,11 +213,42 @@ async def test_diagnostics_discovery_and_broker_use_current_configuration(tmp_pa
         assert [c["connection"] for c in connections["connections"]] == [CONNECTION]
         tools = payload(await call(origin, token, "gateway_search_tools", connection=CONNECTION))
         assert {t["name"] for t in tools["tools"]} == {INSPECT, AUDIT}
+        store = gw.app.state.runtime.gateway.approver
+        now = int(time.time())
+        with store._db() as db:
+            for client in ("agent-a", "last-order-diagnostics"):
+                request = ApprovalRequest(principal="person_a", client_id=client, tool="a_add_note",
+                    connection="notes-a", service="notes", account="person_a", upstream_tool="add_note",
+                    arguments_sha256="synthetic-private-digest", arguments={"text": "synthetic-private-body"},
+                    owner="person_a", approvers=("person_a",), client_token_sha256="synthetic-private-token")
+                for status in ("pending", "approved", "used"):
+                    store._insert_request(db, f"readonly-{client}-{status}", request, now - 40 * 86400,
+                                          now - 10, status=status)
+            for status in ("queued", "used"):
+                store._insert_request(db, f"background-{status}", replace(request, approvers=()),
+                                      now - 40 * 86400, now - 10, status=status)
+            db.execute("INSERT INTO ceremonies VALUES ('readonly', 'approve', 'target', 'binding', '{}', ?)", (now - 10,))
+            db.execute("INSERT INTO enrollments VALUES ('readonly', 'person_a', ?)", (now - 10,))
+        with store._db(write=False) as db:
+            before = [tuple(row) for row in db.execute("SELECT * FROM requests WHERE id LIKE 'readonly-%' ORDER BY id")]
         for name in (INSPECT, AUDIT):
             reply = await call(origin, token, "gateway_call_tool", connection=CONNECTION, tool=name,
                                arguments={}, idempotency_key=secrets.token_hex(12))
             data = payload(reply)
             assert ("connections" if name == INSPECT else "items") in data
+            with store._db(write=False) as db:
+                assert [tuple(row) for row in db.execute(
+                    "SELECT * FROM requests WHERE id LIKE 'readonly-%' ORDER BY id")] == before
+                assert tuple(db.execute("SELECT status, arguments FROM requests WHERE id='background-queued'").fetchone()) == ("expired", None)
+                assert db.execute("SELECT 1 FROM requests WHERE id='background-used'").fetchone() is None
+                assert db.execute("SELECT expires FROM ceremonies WHERE id='readonly'").fetchone()[0] == now - 10
+                assert db.execute("SELECT expires FROM enrollments WHERE code_sha256='readonly'").fetchone()[0] == now - 10
+        reply = await call(origin, TOKEN_A, "gateway_call_tool", connection="notes-a", tool="service_notes_list_notes",
+                           arguments={"folder": "inbox"}, idempotency_key=secrets.token_hex(12))
+        assert not reply["result"].get("isError"), reply
+        with store._db(write=False) as db:
+            assert [tuple(row) for row in db.execute(
+                "SELECT * FROM requests WHERE id LIKE 'readonly-%' ORDER BY id")] == before
         assert (await change(http, "members/add", id="new-member")).status_code == 200
         data = payload(await call(origin, token))
         assert any(m["id"] == "new-member" for m in data["members"])

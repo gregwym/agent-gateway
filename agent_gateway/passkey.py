@@ -127,10 +127,11 @@ class PasskeyApprover(RequestStore):
     def _clock():
         return _now()
 
-    def _sweep(self, db, now):
-        super()._sweep(db, now)
-        db.execute("DELETE FROM ceremonies WHERE expires<=?", (now,))
-        db.execute("DELETE FROM enrollments WHERE expires<=?", (now,))
+    def _sweep(self, db, now, *, include_approvals=True):
+        super()._sweep(db, now, include_approvals=include_approvals)
+        if include_approvals:
+            db.execute("DELETE FROM ceremonies WHERE expires<=?", (now,))
+            db.execute("DELETE FROM enrollments WHERE expires<=?", (now,))
 
     def _url(self, request_id: str) -> str:
         return f"{self.cfg.origin}/approvals/r/{request_id}"
