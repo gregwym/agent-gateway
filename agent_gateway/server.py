@@ -881,22 +881,6 @@ def build_app(gateway: Gateway) -> Starlette:
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
-        # One release only: move mail state before connector processes start, never during checks.
-        from .catalog_sync import bundled_kind
-        current = runtime.gateway.cfg
-        for conn in current.connections:
-            if bundled_kind(conn) in MAIL_EVENT_KINDS:
-                old = current.audit.path.parent / "connectors" / conn.id
-                directory = connector_state_dir(current, conn)
-                if old.exists():
-                    if directory.exists():
-                        raise ValueError("both old and current mailbox state directories exist")
-                    old.rename(directory)
-        # One release only: checks normalize in memory; service startup persists retirement.
-        if admin:
-            if admin.store.retired_fields:
-                admin.store.save(admin.store.state)
-            admin.provisioning.retire_intake()
         async with manager.run(), runtime.run():
             runtime.tasks.start_soon(dispatcher.run)
             if admin:

@@ -291,7 +291,7 @@ Agent 收到后再用这条连接的读取工具读信，所以凭据仍然只�
   Connector，不写进游标和投递状态文件。
 - **改名沿用账号状态。** 邮件和 Amazon Orders 的目录键使用 `service.account`，成员和连接的显示名称不参与。
   网页改名保留游标、待发事件 ID、已发送副本和 Amazon Cookie；通知中的邮箱名称使用当前连接 ID。
-  升级首次启动将旧目录搬至账号目录。切换邮箱账号仍从当时开始，旧账号的待发记录作废。
+  切换邮箱账号仍从当时开始，旧账号的待发记录作废。
 - **请求格式**是 OpenBot 的签名 webhook：`x-openbot-timestamp`、`x-openbot-delivery-id`、
   `x-openbot-signature: sha256=<HMAC-SHA256("<timestamp>.<delivery id>.<请求体>")>`。
 
