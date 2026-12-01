@@ -262,6 +262,7 @@ const messages = {
   missing_url: ['Enter the service HTTPS URL.', '请填写服务 HTTPS 地址。'],
   missing_token: ['Enter the helper bearer token.', '请填写辅助服务 Bearer Token。'],
   member_in_use: ['Remove this member’s clients, connectors, and permissions first.', '请先移除此成员的 Agent、连接器和权限。'],
+  oauth_client_in_use: ['Delete or change the connections that use this client first:', '请先删除或修改使用此客户端的连接：'],
   member_is_approver: ['This member is a connection approver. Select another approver for those connections before removing the member.', '此成员仍是连接的审批人，请先为这些连接选择其他审批人，再移除成员。'],
   last_admin_passkey: ['Keep at least one administrator passkey.', '必须保留至少一个管理员通行密钥。'],
   tool_definitions_changed: ['Tool definitions changed. Edit and review this connector again.', '工具定义已变化，请编辑并重新审阅此连接器。'],
@@ -342,7 +343,7 @@ async function api(path, body, timeoutMs = 45000) {
   return data;
 }
 function serverError(data, status) {
-    const known = data?.error === 'oauth_client_in_use' ? ['This client is used by these connections:', '以下连接正在使用此客户端：'] : messages[data?.error];
+    const known = messages[data?.error];
     let message = known ? tr(...known) : tr(`The server rejected this request (HTTP ${status}).`, `服务器拒绝了此请求（HTTP ${status}）。`);
     const reasons = {missing: ['required field', '必填字段缺失'], string_pattern_mismatch: ['invalid name format: lowercase letters, numbers, underscores, or hyphens', '名称格式无效：仅支持小写字母、数字、下划线或连字符'],
       string_type: ['must be text', '必须是文本'], dict_type: ['must be a JSON object', '必须是 JSON 对象'], list_type: ['must be an array', '必须是数组'],
