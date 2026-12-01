@@ -262,6 +262,7 @@ const messages = {
   missing_url: ['Enter the service HTTPS URL.', '请填写服务 HTTPS 地址。'],
   missing_token: ['Enter the helper bearer token.', '请填写辅助服务 Bearer Token。'],
   member_in_use: ['Remove this member’s clients, connectors, and permissions first.', '请先移除此成员的 Agent、连接器和权限。'],
+  oauth_client_in_use: ['Delete or change the connections that use this client first:', '请先删除或修改使用此客户端的连接：'],
   member_is_approver: ['This member is a connection approver. Select another approver for those connections before removing the member.', '此成员仍是连接的审批人，请先为这些连接选择其他审批人，再移除成员。'],
   last_admin_passkey: ['Keep at least one administrator passkey.', '必须保留至少一个管理员通行密钥。'],
   tool_definitions_changed: ['Tool definitions changed. Edit and review this connector again.', '工具定义已变化，请编辑并重新审阅此连接器。'],
@@ -350,6 +351,7 @@ function serverError(data, status) {
     for (const field of Array.isArray(data?.fields) ? data.fields : []) {
       if (typeof field.path === 'string' && /^[a-zA-Z0-9_.]{1,160}$/.test(field.path)) message += ` ${field.path}: ${tr(...(reasons[field.reason] || ['invalid field value or configuration combination', '字段值或配置组合不合法']))}.`;
     }
+    if (Array.isArray(data?.connections)) message += ' ' + data.connections.join(', ');
     if (/^[a-f0-9]{12}$/.test(data?.incident || '')) message += tr(' Error ID: ', ' 错误编号：') + data.incident;
     const error = new Error(message); error.code = data?.error; return error;
 }
@@ -1150,6 +1152,8 @@ function systemSettings() {
     el(summary, 'span', tr('Installed', '已安装'), 'badge');
     button(item, tr('Rename', '改名'), () => renameRecord('oauth-clients/rename',
       tr('Rename OAuth client', '修改 OAuth 客户端名称'), client.id));
+    button(item, tr('Delete', '删除'), () => confirmAction(tr('Delete OAuth client?', '删除 OAuth 客户端？'),
+      client.id, () => mutate('oauth-clients/remove', {id: client.id})), 'danger');
   }
   for (const row of state.config_proposals) {
     if (row.config.kind !== 'oauth_client' || row.status !== 'pending') continue;
@@ -1183,6 +1187,9 @@ function systemSettings() {
     const row = el(notifications, 'div', undefined, 'actions');
     el(row, 'span', target.id + ' · ' + (target.connections.join(', ') || tr('Off', '已停用')));
     button(row, tr('Edit', '编辑'), () => mailWebhookDialog(target));
+    button(row, tr('Delete', '删除'), () => confirmAction(tr('Delete mail notification?', '删除新邮件通知？'),
+      target.id + tr(' — Stop notifications for its mailboxes and discard queued events.', '：停止相关邮箱的推送并丢弃排队通知。'),
+      () => mutate('settings/mail-webhooks/remove', {id: target.id})), 'danger');
   }
   if (webhooks.mailboxes.length) {
     button(notifications, tr('Add OpenBot webhook', '添加 OpenBot webhook'), () => mailWebhookDialog());

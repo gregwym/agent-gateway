@@ -94,11 +94,12 @@ _PAGE_HEADERS = {
 class Refused(Exception):
     """A request to the approval service was refused. `code` is safe to show."""
 
-    def __init__(self, code: str, status: int = 403, *, incident: str | None = None) -> None:
+    def __init__(self, code: str, status: int = 403, *, incident: str | None = None, details: dict | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.status = status
         self.incident = incident
+        self.details = details or {}
 
 
 def _sha256(text: str) -> str:
