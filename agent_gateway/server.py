@@ -881,6 +881,11 @@ def build_app(gateway: Gateway) -> Starlette:
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        # One release only: checks normalize in memory; service startup persists retirement.
+        if admin:
+            if admin.store.retired_fields:
+                admin.store.save(admin.store.state)
+            admin.provisioning.retire_intake()
         async with manager.run(), runtime.run():
             runtime.tasks.start_soon(dispatcher.run)
             if admin:

@@ -74,12 +74,10 @@ class ManagedStore:
         self.base_lock = gateway.lock
         self.file = EncryptedFileStore(self.base.admin.state, self.base.secrets.key_file)
         self.state = self.read()
-        cleaned = self.retire_fields(self.state)
+        self.retired_fields = self.retire_fields(self.state)
         # Fail closed on a malformed/corrupt state file, including tool locks.
         self.effective(self.state)
         self.state, self.catalog_updates = self.reconcile(self.state)
-        if cleaned:
-            self.save(self.state)
 
     def reconcile(self, state):
         from .catalog_sync import sync_catalog
@@ -167,7 +165,11 @@ class ManagedStore:
     def retire_fields(state):
         # One release only: remove retired fields from production and rewrite the encrypted file.
         cleaned = any(key in state for key in ("display_names", "gmail_client", "web_mail_takeovers"))
-        for key in ("display_names", "gmail_client", "web_mail_takeovers"):
+        legacy_client = state.pop("gmail_client", None)
+        if legacy_client and state.get("gmail_oauth_client") not in state.get("oauth_clients", {}):
+            from .admin_oauth import store_gmail_client
+            store_gmail_client(state, legacy_client)
+        for key in ("display_names", "web_mail_takeovers"):
             state.pop(key, None)
         for section in ("members", "households"):
             for row in state["config"].get(section, ()):

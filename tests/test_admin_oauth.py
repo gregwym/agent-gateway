@@ -242,7 +242,8 @@ async def test_gmail_organize_scope_does_not_auto_grant_tools_or_expose_send(tmp
         assert 'send_message' not in tools and all(tools[name]['permissions']['agent-a'] == 'deny' for name in organize)
 
 
-async def test_gmail_default_keeps_system_client_and_retires_duplicate_at_startup(tmp_path):
+@pytest.mark.parametrize("already_pooled", [True, False])
+async def test_gmail_default_keeps_system_client_and_retires_duplicate_at_startup(tmp_path, already_pooled):
     port = free_port()
     raw = approval_config(origin=f"http://localhost:{port}")
     raw["admin"] = {"owner": "person_a", "state": "admin.enc"}
@@ -252,8 +253,9 @@ async def test_gmail_default_keeps_system_client_and_retires_duplicate_at_startu
         store = gw.app.state.admin.store
         previous = store.candidate()
         previous["gmail_client"] = {"client_id": "test-web-client", "client_secret": "very-secret-client"}
-        previous["oauth_clients"] = {"gmail": {**previous["gmail_client"], "issuer": "https://accounts.google.com", "auth_method": "client_secret_post"}}
-        previous["gmail_oauth_client"] = "gmail"
+        if already_pooled:
+            previous["oauth_clients"] = {"gmail": {**previous["gmail_client"], "issuer": "https://accounts.google.com", "auth_method": "client_secret_post"}}
+            previous["gmail_oauth_client"] = "gmail"
         store.save(previous)
 
     async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, _):
