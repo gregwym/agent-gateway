@@ -4,8 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from helpers import TOKEN_A
+from helpers import TOKEN_A, prepare
 from passkey_helpers import request_id_in
+from service_helpers import free_port
 from test_admin import rpc
 from test_admin_feedback_browser import admin_page, open_permission, playwright
 
@@ -122,3 +123,30 @@ async def test_agent_rename_simple_permissions_and_household_approval(tmp_path, 
         await playwright.expect(mail.get_by_label(t('Connection access', '连接权限'), exact=True)).to_have_value('read')
         await playwright.expect(mail.get_by_label(t('Read approval', '读取审批'), exact=True)).to_have_value('approval_required')
         await playwright.expect(mail.get_by_label(t('Who can approve?', '由谁审批？'), exact=True)).to_have_value('household')
+
+
+async def test_google_connection_shows_who_answers_its_confirmations(tmp_path, monkeypatch):
+    # Google asks for per-call confirmation even when the Gateway itself needs no approval.
+    from test_workspace_form import Drive, drive_config
+
+    def t(en, zh):
+        return zh
+    Drive(monkeypatch)
+    port = free_port()
+    raw = drive_config(origin=f'http://localhost:{port}')
+    raw['admin'] = {'owner': 'person_a', 'state': 'admin.enc'}
+    async with admin_page(tmp_path, 'zh-CN', path=await prepare(tmp_path, raw), port=port) as (page, origin):
+        await page.get_by_role('link', name='权限', exact=True).click()
+        card = await open_permission(page, 'drive', t)
+        approver = card.get_by_label('由谁审批？', exact=True)
+        await playwright.expect(card.get_by_label('写入审批', exact=True)).to_have_value('allow')
+        await playwright.expect(approver).to_be_visible()
+        await playwright.expect(card).to_contain_text('Google 在某些修改前要求的确认也由此人处理')
+        await playwright.expect(card).not_to_contain_text('所选审批人尚未注册通行密钥')
+        await approver.select_option('person_b')
+        await playwright.expect(card).to_contain_text('所选审批人尚未注册通行密钥')
+        await card.get_by_role('button', name='保存连接权限', exact=True).click()
+        await playwright.expect(card.get_by_role('button', name='保存连接权限', exact=True)).to_be_enabled()
+        assert await page.evaluate("state.connections.find(c => c.id === 'drive').approvers") == ['person_b']
+        await card.get_by_label('连接权限', exact=True).select_option('none')
+        await playwright.expect(approver).to_be_hidden()

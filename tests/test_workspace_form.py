@@ -9,7 +9,7 @@ import pytest
 from mcp import Client, MCPError
 from mcp.client.streamable_http import streamable_http_client
 
-from agent_gateway import passkey, upstream
+from agent_gateway import audit_history, passkey, upstream
 from helpers import TOKEN_A, TOKEN_B, agent, prepare, running_gateway, text_of
 from passkey_helpers import Page, approval_config
 
@@ -225,6 +225,32 @@ async def test_workspace_denial_timeout_and_existing_gateway_policy(tmp_path, mo
     assert len(calls) == 3 and "inputResponses" not in calls[2]
     assert calls[1]["inputResponses"]["approval_choice"]["content"] == {"approval_choice": "DENY_ONCE"}
     assert not drive.trashed and drive.created == {"private-create"}
+
+
+async def test_workspace_confirmation_that_cannot_wait_records_why(tmp_path, monkeypatch):
+    drive = Drive(monkeypatch)
+    async with running_gateway(await prepare(tmp_path, drive_config())) as gw, agent(gw.url, TOKEN_A) as client:
+        # Nobody who approves for the Drive connection has a passkey.
+        direct = await client.call_tool("drive_trash", {"fileId": "dedicated-direct"})
+        assert direct.is_error and text_of(direct) == passkey.NOT_EXECUTED
+        await client.call_tool(BROKER, submit("dedicated-queued", "nobody-key"))
+        nobody = await query(client, "nobody-key", 5)
+        assert nobody.structured_content["outcome"] == "approval:no_approver_enrolled"
+
+        await Page(gw.base).enroll(gw.gateway, "person_a")
+        for i in range(5):
+            assert (await client.call_tool("drive_trash", {"fileId": f"dedicated-{i}"})).structured_content["status"] == "pending"
+        await client.call_tool(BROKER, submit("dedicated-flood", "flood-key"))
+        flood = await query(client, "flood-key", 5)
+        assert flood.structured_content["outcome"] == "approval:too_many_pending"
+        assert "Too many" in text_of(flood)
+        assert [r["status"] for r in gw.gateway.approver.requests()].count("pending") == 5
+        calls = [(e["decision"], e["reason"]) for e in gw.audit() if e["event"] == "tool_call"]
+    assert {("deny", "approval:no_approver_enrolled"), ("error", "approval:no_approver_enrolled"),
+            ("error", "approval:too_many_pending")} <= set(calls)
+    # The administrator's audit page shows every reason this path writes.
+    assert {reason for _, reason in calls} <= audit_history.REASONS
+    assert not drive.trashed
 
 
 @pytest.mark.parametrize("redirect", [False, True])

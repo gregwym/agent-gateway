@@ -47,7 +47,7 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__, google_confirmation
-from .approval import NOT_EXECUTED, ApprovalRequest, Approver, DenyAllApprover, arguments_digest
+from .approval import NOT_EXECUTED, ApprovalDecision, ApprovalRequest, Approver, DenyAllApprover, arguments_digest
 from .audit import Audit
 from .auth import StaticTokenVerifier, caller_of
 from .config import DEFAULT_APPROVAL_TTL_MAX_SECONDS, Config, ConnectionCfg, ToolCfg, is_mail_send
@@ -582,7 +582,7 @@ class Gateway:
         from .passkey import PasskeyApprover
 
         if not isinstance(self.approver, PasskeyApprover):
-            return None
+            return ApprovalDecision(False, "unavailable")
         # The approval link can be opened by the Agent. It may only see arguments
         # it supplied. The exact upstream values (including pins) are still bound.
         visible = {name: value for name, value in request.arguments.items() if name not in route.tool.pin}
@@ -617,11 +617,11 @@ class Gateway:
                 return result
             client = next(c for c in self.cfg.clients if c.id == who.client_id)
             request = self._approval_request(client, route, final_arguments, requires_approval=False)
-            job = self._park_google_confirmation(route, request, result, upstream_arguments)
-            if job is None:
-                done("deny", "google_confirmation_unavailable")
-                return _error(NOT_EXECUTED)
-            return dispatcher.submission(ctx, job, job)
+            parked = self._park_google_confirmation(route, request, result, upstream_arguments)
+            if not parked.approval_id:
+                done("deny", f"approval:{parked.reason}")
+                return _error(parked.message or NOT_EXECUTED)
+            return dispatcher.submission(ctx, parked.approval_id, parked.approval_id)
 
         from . import mail_preview
         from .catalog_sync import bundled_kind
@@ -731,10 +731,11 @@ class Gateway:
         result = await self._run(route, upstream_arguments, done, "approved" if approval_required else "background_completed",
                                  allow_google_confirmation=True, continuation=google)
         if isinstance(result, GoogleForm):
-            if self._park_google_confirmation(route, request, result, upstream_arguments, request_id=row["id"]):
+            parked = self._park_google_confirmation(route, request, result, upstream_arguments, request_id=row["id"])
+            if parked.approval_id:
                 return None, None
-            done("error", "google_confirmation_unavailable")
-            return _error(NOT_EXECUTED), outcome
+            done("error", f"approval:{parked.reason}")
+            return _error(parked.message or NOT_EXECUTED), outcome
         if google and google["action"] == google_confirmation.DENY and outcome == "tool_error":
             outcome = "google_denied"
         return result, outcome
