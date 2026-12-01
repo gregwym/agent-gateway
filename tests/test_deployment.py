@@ -387,13 +387,13 @@ anyio.run(main)
         assert result["get_orders"][0] is True and "There's no saved Amazon session." in result["get_orders"][1]
         # The credential became the MCP's cookie file, readable by the sidecar's user only.
         root = "/var/lib/amazon-orders"
-        first = f"{root}/amazon-orders.person_a.person_a/cookies.json"
-        second = f"{root}/amazon-orders.second.person_a/cookies.json"
+        first = f"{root}/amazon-orders.person_a/cookies.json"
+        second = f"{root}/amazon-orders.second/cookies.json"
         assert docker("exec", name, "stat", "-c", "%a %u", first) == "600 10001"
         assert docker("exec", name, "cat", first) == "[]"
         assert json.loads(docker("exec", name, "cat", second)) == [{"name": "fixture", "value": "second"}]
         assert set(docker("exec", name, "ls", "-1", root).splitlines()) == {
-            "amazon-orders.person_a.person_a", "amazon-orders.second.person_a",
+            "amazon-orders.person_a", "amazon-orders.second",
         }
     finally:
         docker("rm", "-f", name, check=False)
