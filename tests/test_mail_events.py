@@ -672,15 +672,37 @@ async def test_webhook_configuration_requires_confirmation_and_reloads_both_mail
             assert len(before.keys() & after.keys()) == 1
             assert next(after[key]["url"] for key in after.keys() - before.keys()) == first["url"]
 
+            from agent_gateway.server import connector_state_dir
+            bindings = store.state["mail_webhooks"]["backup"]["bindings"]
+            state_path = connector_state_dir(runtime.gateway.cfg, runtime.gateway.cfg.connection("gmail-a")) / _mail_events.WEB_STATE
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            remaining = next(key for key, target in after.items() if target["url"] == first["url"])
+            state_path.write_text(json.dumps({"cursor": {"history_id": "123"}, "checked_at": 50,
+                "queues": {bindings["gmail-a"]: [{"id": "discard-me"}], remaining: [{"id": "keep-me"}]}}))
+            pending = await http.post("/admin/api/settings/mail-webhooks/remove", json={"revision": store.state["revision"], "id": "backup"})
+            assert pending.status_code == 403 and pending.json()["error"] == "admin_confirmation_required"
+            deleted = await change(http, "settings/mail-webhooks/remove", id="backup")
+            assert deleted.status_code == 200, deleted.text
+            assert "backup" not in store.state["mail_webhooks"]
+            for mailbox in ("gmail-a", "imap-a"):
+                assert second_url not in runtime.gateway.upstreams[mailbox].extra_env["AGW_MAIL_EVENTS_TARGETS"]
+            queues = json.loads(state_path.read_text())
+            assert queues["queues"] == {remaining: [{"id": "keep-me"}]} and queues["cursor"] == {"history_id": "123"}
+
         async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, path):
             await login(http, key, origin)
-            assert len((await state(http))["mail_webhooks"]["targets"]) == 2
+            assert len((await state(http))["mail_webhooks"]["targets"]) == 1
             turned_off = await change(http, operation, **{**first, "connections": [], "secret": ""})
             assert turned_off.status_code == 200, turned_off.text
             runtime = gw.app.state.runtime
             assert runtime.gateway.upstreams["imap-a"].extra_env is None
-            gmail_targets = runtime.gateway.upstreams["gmail-a"].extra_env["AGW_MAIL_EVENTS_TARGETS"]
-            assert gmail_targets != first_targets and second_url in gmail_targets and first["url"] not in gmail_targets
+            assert runtime.gateway.upstreams["gmail-a"].extra_env is None
+            assert (await change(http, "settings/mail-webhooks/remove", id=first["id"])).status_code == 200
+            assert not gw.app.state.admin.store.state["mail_webhooks"]
+            assert signing_key not in gw.app.state.admin.store.file.get("state")
+            state_path = connector_state_dir(runtime.gateway.cfg, runtime.gateway.cfg.connection("gmail-a")) / _mail_events.WEB_STATE
+            cleared = json.loads(state_path.read_text())
+            assert cleared["queues"] == {} and cleared["cursor"] is None and cleared["checked_at"] is None
 
 
 @pytest.mark.browser
@@ -728,6 +750,26 @@ async def test_browser_saves_one_webhook_for_two_mailboxes(tmp_path):
                     await playwright.expect(dialog.get_by_label("Signing key")).to_have_value("")
                     await playwright.expect(dialog.get_by_role("checkbox", name="gmail-a")).to_be_checked()
                     await playwright.expect(dialog.get_by_role("checkbox", name="imap-a")).to_be_checked()
+                    await dialog.get_by_role("button", name="Close", exact=True).click()
+                    await page.get_by_role("button", name="Delete", exact=True).click()
+                    confirm = page.get_by_role("dialog", name="Delete mail notification?")
+                    await confirm.get_by_role("button", name="Confirm", exact=True).click()
+                    await playwright.expect(page.get_by_text(saved_summary, exact=True)).to_have_count(0)
+                    await page.reload()
+                    await playwright.expect(page.get_by_text(saved_summary, exact=True)).to_have_count(0)
+                    await page.get_by_role("button", name="Add OAuth client", exact=True).click()
+                    oauth = page.get_by_role("dialog", name="Add system OAuth client")
+                    await oauth.get_by_label("Connector name", exact=True).fill("temporary-client")
+                    await oauth.get_by_label("Issuer", exact=True).fill("https://auth.example.test")
+                    await oauth.get_by_label("OAuth client ID", exact=True).fill("synthetic-client")
+                    await oauth.get_by_label("OAuth client secret", exact=True).fill("synthetic-client-secret")
+                    await oauth.get_by_role("button", name="Save OAuth client", exact=True).click()
+                    client = page.locator(".oauth-client-row").filter(has_text="temporary-client")
+                    await client.get_by_role("button", name="Delete", exact=True).click()
+                    await page.get_by_role("dialog", name="Delete OAuth client?").get_by_role("button", name="Confirm", exact=True).click()
+                    await playwright.expect(client).to_have_count(0)
+                    await page.reload()
+                    await playwright.expect(page.locator(".oauth-client-row").filter(has_text="temporary-client")).to_have_count(0)
                 finally:
                     await browser.close()
 

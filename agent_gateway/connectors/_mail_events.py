@@ -58,6 +58,35 @@ def from_environment(source: Callable[[], Any]) -> MailEvents | None:
     return MailEvents(directory, setting("AGW_MAIL_EVENTS_MAILBOX"), source(), destinations)
 
 
+def retain_targets(directory, bindings):
+    """Drop queues with no remaining destination under the watcher's existing file lock."""
+    directory = Path(directory)
+    path = directory / WEB_STATE
+    if not path.exists():
+        return
+    with open(directory / "mail-events.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads(path.read_text(encoding="utf-8"))
+        queues = state.get("queues", {})
+        state["queues"] = queues = {key: value for key, value in queues.items() if key in bindings}
+        if not queues:
+            state.update(cursor=None, checked_at=None)
+        _save_state(path, state)
+
+
+def _save_state(path, state):
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-mail-events-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 class MailEvents:
     def __init__(self, directory, mailbox: str, source, targets: dict[str, DeliveryTarget], *,
                  clock: Callable[[], float] = time.time) -> None:
@@ -196,17 +225,7 @@ class MailEvents:
                 "queues": queues}
 
     def _save(self, state: dict[str, Any]) -> None:
-        fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=".tmp-mail-events-")  # created 0600
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                record = dict(state)
-                json.dump(record, handle)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, self._state_file)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        _save_state(self._state_file, state)
 
 
 class GmailSource:

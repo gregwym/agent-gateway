@@ -58,9 +58,9 @@ def needs_admin_confirmation(operation, body):
         "members/enroll", "members/rename", "households/rename", "passkeys/remove",
         "clients/create", "clients/rotate", "tools/restrict",
         "connections/preview", "connections/save", "connections/apply", "oauth/start", "oauth/mcp/start",
-        "settings/gmail-oauth", "oauth-clients/save", "oauth-clients/rename", "proposals/reject",
+        "settings/gmail-oauth", "oauth-clients/save", "oauth-clients/rename", "oauth-clients/remove", "proposals/reject",
         "web-login/start", "web-login/terminate",
-        "settings/mail-webhooks",
+        "settings/mail-webhooks", "settings/mail-webhooks/remove",
         "web-catalog/publisher", "web-catalog/origins",
     }
 
@@ -682,6 +682,23 @@ class AdminController:
             key = mail_webhooks.stage(state, self.runtime.gateway.cfg, body)
             result = await self._commit(state, operation)
             return {**result, "id": key}
+        if operation == "settings/mail-webhooks/remove":
+            if set(body) != {"revision", "id"} or not isinstance(body["id"], str):
+                raise Refused("mail_webhook_invalid", 400)
+            state = self.store.candidate()
+            target = state.get("mail_webhooks", {}).pop(body["id"], None)
+            if target is None:
+                raise Refused("not_found", 404)
+            from .connectors._mail_events import retain_targets
+            from .server import connector_state_dir
+            cfg = self.runtime.gateway.cfg
+            active = mail_webhooks.runtime_targets(state, cfg)
+            directories = {connector_state_dir(cfg, conn): set(active.get(conn.id, {}))
+                           for conn in cfg.connections if conn.id in mail_webhooks.mailboxes(cfg)}
+            result = await self._commit(state, operation)
+            for directory, bindings in directories.items():
+                await anyio.to_thread.run_sync(retain_targets, directory, bindings)
+            return result
         if operation == "settings/language":
             if set(body) != {"revision", "language"} or body["language"] not in ("auto", "en", "zh-CN"):
                 raise Refused("invalid_language", 400)
@@ -704,6 +721,22 @@ class AdminController:
             result = await self._commit(state, operation)
             self.oauth.remember({"client": details})
             return {**result, "id": identifier}
+        if operation == "oauth-clients/remove":
+            identifier = body.get("id")
+            if set(body) != {"revision", "id"} or not isinstance(identifier, str):
+                raise Refused("oauth_client_settings_invalid", 400)
+            state = self.store.candidate()
+            clients = state.get("oauth_clients", {})
+            if identifier not in clients:
+                raise Refused("not_found", 404)
+            connections = sorted(conn.id for conn in self.runtime.gateway.cfg.connections
+                                 if conn.oauth_ref and self.oauth.get(conn.oauth_ref).get("system_client") == identifier)
+            if connections:
+                raise Refused("oauth_client_in_use", 409, details={"connections": connections})
+            del clients[identifier]
+            if state.get("gmail_oauth_client") == identifier:
+                del state["gmail_oauth_client"]
+            return await self._commit(state, operation)
         if operation == "oauth-clients/rename":
             old, new = body.get("id"), body.get("name")
             if (set(body) != {"revision", "id", "name"} or not isinstance(old, str)
@@ -1204,7 +1237,7 @@ class AdminController:
                 result = await self.website_login.start(body, session, request.headers.get("user-agent"))
                 return _json(result, 200)
             except Refused as exc:
-                return _json({"error": exc.code, **({"incident": exc.incident} if exc.incident else {})}, exc.status)
+                return _json({**exc.details, "error": exc.code, **({"incident": exc.incident} if exc.incident else {})}, exc.status)
             except Exception as exc:
                 return failure_response(exc, self.runtime.gateway.audit, _PAGE_HEADERS)
 

@@ -294,3 +294,38 @@ async def test_gmail_default_keeps_system_client_and_retires_duplicate_at_startu
         reply = await change(http, "oauth/start", **args, settings={})
         assert reply.status_code == 200, reply.text
         assert parse_qs(urlsplit(reply.json()["url"]).query)["client_id"] == ["test-web-client"]
+
+
+async def test_delete_default_client_requires_passkey_and_keeps_gmail_connection_credentials(tmp_path):
+    async with web_gateway(tmp_path) as (gw, http, origin, path):
+        key, _ = await setup(http, origin, path)
+        assert (await change(http, 'settings/gmail-oauth', client_id='test-web-client', client_secret='very-secret-client')).status_code == 200
+        query = await start(http)
+        flow = query['state'][0]
+        provider(gw.app.state.admin.google, query)
+        assert (await http.get('/admin/oauth/google/callback', params={'state': flow, 'code': 'fake-code'})).status_code == 303
+        assert (await http.post('/admin/api/oauth/complete', json={'id': flow})).status_code == 200
+        controller = gw.app.state.admin
+        identifier = controller.store.state['gmail_oauth_client']
+        conn = controller.runtime.gateway.cfg.connection('google-mail')
+        from agent_gateway.admin_oauth import saved_gmail_client
+        before = saved_gmail_client(conn, controller.runtime.gateway.secrets)
+        assert before['client_secret'] == 'very-secret-client'
+        denied = await http.post('/admin/api/oauth-clients/remove', json={'revision': controller.store.state['revision'], 'id': identifier})
+        assert denied.status_code == 403 and denied.json()['error'] == 'admin_confirmation_required'
+        assert identifier in controller.store.state['oauth_clients']
+        response = await change(http, 'oauth-clients/remove', id=identifier)
+        assert response.status_code == 200, response.text
+        assert not controller.store.state.get('gmail_oauth_client')
+        assert not controller.store.state['oauth_clients']
+        assert 'gmail_client' not in controller.store.state
+        conn = controller.runtime.gateway.cfg.connection('google-mail')
+        assert saved_gmail_client(conn, controller.runtime.gateway.secrets) == before
+        assert not list(tmp_path.glob('admin.enc.*'))
+    async with web_gateway(tmp_path, path=path, port=int(urlsplit(origin).port)) as (gw, http, origin, _):
+        await login(http, key, origin)
+        assert (await state(http))['oauth_clients'] == []
+        assert (await state(http))['gmail_oauth']['default'] is None
+        controller = gw.app.state.admin
+        conn = controller.runtime.gateway.cfg.connection('google-mail')
+        assert saved_gmail_client(conn, controller.runtime.gateway.secrets) == before

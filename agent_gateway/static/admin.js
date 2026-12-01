@@ -342,7 +342,7 @@ async function api(path, body, timeoutMs = 45000) {
   return data;
 }
 function serverError(data, status) {
-    const known = messages[data?.error];
+    const known = data?.error === 'oauth_client_in_use' ? ['This client is used by these connections:', '以下连接正在使用此客户端：'] : messages[data?.error];
     let message = known ? tr(...known) : tr(`The server rejected this request (HTTP ${status}).`, `服务器拒绝了此请求（HTTP ${status}）。`);
     const reasons = {missing: ['required field', '必填字段缺失'], string_pattern_mismatch: ['invalid name format: lowercase letters, numbers, underscores, or hyphens', '名称格式无效：仅支持小写字母、数字、下划线或连字符'],
       string_type: ['must be text', '必须是文本'], dict_type: ['must be a JSON object', '必须是 JSON 对象'], list_type: ['must be an array', '必须是数组'],
@@ -350,6 +350,7 @@ function serverError(data, status) {
     for (const field of Array.isArray(data?.fields) ? data.fields : []) {
       if (typeof field.path === 'string' && /^[a-zA-Z0-9_.]{1,160}$/.test(field.path)) message += ` ${field.path}: ${tr(...(reasons[field.reason] || ['invalid field value or configuration combination', '字段值或配置组合不合法']))}.`;
     }
+    if (Array.isArray(data?.connections)) message += ' ' + data.connections.join(', ');
     if (/^[a-f0-9]{12}$/.test(data?.incident || '')) message += tr(' Error ID: ', ' 错误编号：') + data.incident;
     const error = new Error(message); error.code = data?.error; return error;
 }
@@ -1150,6 +1151,8 @@ function systemSettings() {
     el(summary, 'span', tr('Installed', '已安装'), 'badge');
     button(item, tr('Rename', '改名'), () => renameRecord('oauth-clients/rename',
       tr('Rename OAuth client', '修改 OAuth 客户端名称'), client.id));
+    button(item, tr('Delete', '删除'), () => confirmAction(tr('Delete OAuth client?', '删除 OAuth 客户端？'),
+      client.id, () => mutate('oauth-clients/remove', {id: client.id})), 'danger');
   }
   for (const row of state.config_proposals) {
     if (row.config.kind !== 'oauth_client' || row.status !== 'pending') continue;
@@ -1183,6 +1186,9 @@ function systemSettings() {
     const row = el(notifications, 'div', undefined, 'actions');
     el(row, 'span', target.id + ' · ' + (target.connections.join(', ') || tr('Off', '已停用')));
     button(row, tr('Edit', '编辑'), () => mailWebhookDialog(target));
+    button(row, tr('Delete', '删除'), () => confirmAction(tr('Delete mail notification?', '删除新邮件通知？'),
+      target.id + tr(' — Stop notifications for its mailboxes and discard queued events.', '：停止相关邮箱的推送并丢弃排队通知。'),
+      () => mutate('settings/mail-webhooks/remove', {id: target.id})), 'danger');
   }
   if (webhooks.mailboxes.length) {
     button(notifications, tr('Add OpenBot webhook', '添加 OpenBot webhook'), () => mailWebhookDialog());

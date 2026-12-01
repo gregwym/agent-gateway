@@ -685,6 +685,15 @@ async def test_remote_connections_share_system_client_and_keep_independent_grant
         assert len({grant['tokens']['refresh_token'] for grant in records}) == 2
         assert all(row['settings']['oauth_client'] == 'system-notes'
                    for row in (await state(http))['connections'] if row['id'].startswith('remote-'))
+        denied = await change(http, 'oauth-clients/remove', id='system-notes')
+        assert denied.status_code == 409
+        assert denied.json() == {'error': 'oauth_client_in_use', 'connections': ['remote-notes', 'remote-other']}
+        assert 'system-notes' in controller.store.state['oauth_clients']
+        for name in ('remote-notes', 'remote-other'):
+            assert (await change(http, 'connections/remove', id=name)).status_code == 200
+        assert (await change(http, 'oauth-clients/remove', id='system-notes')).status_code == 200
+        assert not controller.store.state['oauth_clients']
+        assert 'synthetic-system-secret' not in controller.store.file.get('state')
 
 
 async def test_system_oauth_client_cannot_follow_a_different_issuer(tmp_path, monkeypatch):
