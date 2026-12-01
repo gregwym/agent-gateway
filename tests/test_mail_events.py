@@ -452,7 +452,7 @@ async def test_the_gateway_starts_the_watcher_for_a_configured_connection(tmp_pa
     google.add_message("1//refresh-token-a", "18c0a7", raw("before"))
     path = await prepare(tmp_path / "gw", events_config(google, receiver.url), secrets=SECRETS)
     seed_webhook(path, receiver.url, ["gmail-a"])
-    state = load_config(path).audit.path.parent / "connectors" / "gmail-a"
+    state = load_config(path).audit.path.parent / "connectors" / "gmail.person_a"
     state.mkdir(parents=True)
     # A cursor saved before a restart; mail arrived while the gateway was down.
     (state / "mail-events-web.json").write_text(json.dumps({"cursor": {"history_id": "1001"}, "checked_at": time.time() - 60, "queues": {"primary": []}}))
@@ -472,7 +472,7 @@ async def test_admin_commands_never_watch(tmp_path, google, receiver):
     # `agw lock` (run by prepare: a new FakeGoogle port is a new set of connections) starts the
     # connector to read its tools; it gets no state directory.
     path = await prepare(tmp_path, events_config(google, receiver.url), secrets=SECRETS)
-    assert not (load_config(path).audit.path.parent / "connectors" / "gmail-a" / "mail-events-web.json").exists()
+    assert not (load_config(path).audit.path.parent / "connectors" / "gmail.person_a" / "mail-events-web.json").exists()
     assert ("GET", "/gmail/v1/users/me/profile") not in google.requests
 
 
@@ -506,7 +506,7 @@ async def test_the_gateway_starts_the_watcher_for_an_imap_connection(tmp_path, r
             client.login(USER, PASSWORD)
             validity = int(client.select_folder("INBOX", readonly=True)[b"UIDVALIDITY"])
         seed_webhook(path, receiver.url, ["icloud-a"])
-        state = load_config(path).audit.path.parent / "connectors" / "icloud-a"
+        state = load_config(path).audit.path.parent / "connectors" / "icloud-mail.person_a"
         state.mkdir(parents=True)
         (state / "mail-events-web.json").write_text(json.dumps({"cursor": {"uidvalidity": validity, "last_uid": 104},
                                                             "checked_at": time.time() - 60, "queues": {"primary": []}}))
@@ -586,7 +586,7 @@ async def test_gateway_restart_does_not_retry_a_target_that_confirmed_while_anot
                 for name, destination in (("slow", slow), ("fast", receiver))
             }
         store.set("state", json.dumps(initial))
-        outbox_path = cfg.audit.path.parent / "connectors" / "gmail-a" / "mail-events-web.json"
+        outbox_path = cfg.audit.path.parent / "connectors" / "gmail.person_a" / "mail-events-web.json"
         outbox_path.parent.mkdir(parents=True)
         outbox_path.write_text(json.dumps({"cursor": {"history_id": "1000"}, "checked_at": time.time() - 60}))
         google.add_message(refresh, "18c0a8", raw("new mail for both receivers"))
@@ -732,54 +732,46 @@ async def test_browser_saves_one_webhook_for_two_mailboxes(tmp_path):
                     await browser.close()
 
 
-async def rename_stopped_mail_connection(path, old, new):
-    config = yaml.safe_load(path.read_text())
-    for row in config["connections"]:
-        if row["id"] == old:
-            row["id"] = new
-    for row in config["policy"]:
-        if row["connection"] == old:
-            row["connection"] = new
-    updated = path.with_name("updated.yaml")
-    updated.write_text(yaml.safe_dump(config))
-    command = [sys.executable, "-m", "agent_gateway.cli", "admin", "-c", str(path), "rename",
-               "connection", old, new, "--updated-config", str(updated)]
-    report = json.loads((await anyio.run_process(command)).stdout)
-    assert report["state_directories"] == 1
-    assert "connections" in report["host_fields"]
-    await anyio.run_process([*command, "--write"])
-
-
-async def test_stopped_gmail_rename_keeps_pending_notifications_and_cursor(tmp_path, google, receiver):
+async def test_live_gmail_rename_keeps_pending_notifications_cursor_and_sent_copies(tmp_path, google, receiver):
     refresh = "1//refresh-token-a"
     google.add_account(refresh, CLIENT_ID, CLIENT_SECRET)
     port = free_port()
-    raw_config = web_config(port, google, receiver.url)
-    path = await prepare(tmp_path / "gateway", raw_config, secrets={**BASE_SECRETS, **SECRETS})
+    path = await prepare(tmp_path / "gateway", web_config(port, google, receiver.url), secrets={**BASE_SECRETS, **SECRETS})
     seed_webhook(path, receiver.url, ["gmail-a"])
     connectors = load_config(path).audit.path.parent / "connectors"
-    (connectors / "gmail-a").mkdir(parents=True)
+    old_dir = connectors / "gmail-a"
+    old_dir.mkdir(parents=True)
+    sent = old_dir / "sent-test" / "pending.eml"
+    sent.parent.mkdir()
+    sent.write_bytes(b"pending sent copy")
     pending = {"id": "pending0delivery", "at": "2026-11-23T20:00:00Z", "data": {"mailbox": "gmail-a", "message_ids": ["18c0e9"]}}
     old = {"account": "mailbox@example.test", "cursor": {"history_id": "1000"}, "checked_at": time.time() - 60, "queues": {"primary": [pending]}}
-    (connectors / "gmail-a" / "mail-events-web.json").write_text(json.dumps(old))
-    new = connectors / "gmail-b" / "mail-events-web.json"
-    await rename_stopped_mail_connection(path, "gmail-a", "gmail-b")
-    assert not (connectors / "gmail-a").exists()
-    moved = json.loads(new.read_text())
-    assert moved["cursor"] == old["cursor"]
-    assert moved["queues"]["primary"][0]["id"] == pending["id"]
-    assert moved["queues"]["primary"][0]["data"]["mailbox"] == "gmail-b"
+    (old_dir / "mail-events-web.json").write_text(json.dumps(old))
+    state_dir = connectors / "gmail.person_a"
+    saved_path = state_dir / "mail-events-web.json"
+    receiver.statuses = [503] * 100
     google.add_message(refresh, "18c0ea", raw("arrives before restarting"))
-    async with web_gateway(tmp_path / "gateway", path=path, port=port):
+    async with web_gateway(tmp_path / "gateway", path=path, port=port) as (gw, http, origin, _):
+        await setup(http, origin, path)
+        with anyio.fail_after(20):
+            while not receiver.attempts:
+                await anyio.sleep(0.05)
+        assert not old_dir.exists() and (state_dir / "sent-test" / "pending.eml").read_bytes() == b"pending sent copy"
+        assert json.loads(saved_path.read_text())["cursor"] == {"history_id": "1001"}
+        receiver.statuses = []
+        renamed = await change(http, "connections/rename", id="gmail-a", name="gmail-b")
+        assert renamed.status_code == 200, renamed.text
+        assert gw.app.state.runtime.gateway.upstreams["gmail-b"].state_dir == state_dir
         with anyio.fail_after(20):
             while len(receiver.events) < 2:
-                await anyio.sleep(0.1)
+                await anyio.sleep(0.05)
+        assert receiver.attempts[-2][0] == pending["id"]
     assert [event["data"] for event in receiver.events] == [
         {"mailbox": "gmail-b", "message_ids": ["18c0e9"]},
         {"mailbox": "gmail-b", "message_ids": ["18c0ea"]},
     ]
-    assert json.loads(new.read_text())["cursor"] == {"history_id": "1001"}
-    assert json.loads(new.read_text())["queues"]["primary"] == []
+    assert json.loads(saved_path.read_text())["queues"]["primary"] == []
+    assert (state_dir / "sent-test" / "pending.eml").read_bytes() == b"pending sent copy"
 
 
 def test_another_mailbox_under_the_same_connection_starts_from_now(tmp_path, google, receiver):
@@ -808,7 +800,29 @@ def test_another_mailbox_under_the_same_connection_starts_from_now(tmp_path, goo
     assert [event["data"] for event in receiver.events] == [{"mailbox": "gmail-a", "message_ids": ["18c0f4"]}]
 
 
-async def test_stopped_imap_rename_keeps_the_cursor(tmp_path, receiver):
+def test_renamed_pending_notification_uses_current_mailbox_when_check_fails(tmp_path, google, receiver, monkeypatch):
+    clock = Clock()
+    events = gmail_events(tmp_path, google, receiver, clock=clock)
+    events.run_once()
+    google.add_message("1//refresh-token-a", "18c0fc", raw("pending before rename"))
+    receiver.statuses = [503]
+    clock.later()
+    events.run_once()
+    delivery_id = saved(tmp_path)["queues"]["primary"][0]["id"]
+    events.mailbox = "gmail-b"
+
+    def unavailable(*args):
+        raise RuntimeError("mail provider unavailable")
+
+    monkeypatch.setattr(events.source, "check", unavailable)
+    clock.later()
+    events.run_once()
+    assert receiver.events[0]["data"] == {"mailbox": "gmail-b", "message_ids": ["18c0fc"]}
+    assert receiver.attempts[-1] == (delivery_id, 202)
+    assert saved(tmp_path)["queues"]["primary"] == []
+
+
+async def test_live_imap_rename_keeps_the_cursor(tmp_path, receiver):
     with mail_account(tmp_path / "imap", USER, PASSWORD) as account:
         port = free_port()
         raw_config = approval_config(origin=f"http://localhost:{port}")
@@ -828,22 +842,46 @@ async def test_stopped_imap_rename_keeps_the_cursor(tmp_path, receiver):
             validity = int(client.select_folder("INBOX", readonly=True)[b"UIDVALIDITY"])
         seed_webhook(path, receiver.url, ["icloud-a"])
         connectors = load_config(path).audit.path.parent / "connectors"
-        (connectors / "icloud-a").mkdir(parents=True)
+        from agent_gateway.connectors._sent import SentCopies
+        old_dir = connectors / "icloud-a"
+        copies = SentCopies(old_dir, USER, lambda: None, delay=0)
+        message = EmailMessage()
+        message["Message-ID"], message["Subject"] = "<pending-rename@example.test>", "pending Sent copy"
+        message.set_content("Pending until the mailbox returns.")
+        copies.add(message["Message-ID"], message.as_bytes())
         old = {"account": f"{USER}@localhost:{account.front.port}", "cursor": {"uidvalidity": validity, "last_uid": baseline},
                "checked_at": time.time() - 60, "queues": {"primary": []}}
-        (connectors / "icloud-a" / "mail-events-web.json").write_text(json.dumps(old))
-        new = connectors / "icloud-b" / "mail-events-web.json"
-        await rename_stopped_mail_connection(path, "icloud-a", "icloud-b")
-        assert json.loads(new.read_text()) == old
-        assert not (connectors / "icloud-a").exists()
-        uid = append(account, "arrives before restarting")
-        async with web_gateway(tmp_path / "gw", path=path, port=port):
+        (old_dir / "mail-events-web.json").write_text(json.dumps(old))
+        new = connectors / "icloud-mail.person_a" / "mail-events-web.json"
+        assert cli.cmd_check(SimpleNamespace(config=str(path))) == 0
+        assert old_dir.exists() and not new.parent.exists()
+        async with web_gateway(tmp_path / "gw", path=path, port=port) as (_, http, origin, _):
+            await setup(http, origin, path)
+            with anyio.fail_after(15):
+                while json.loads(new.read_text())["checked_at"] == old["checked_at"]:
+                    await anyio.sleep(0.02)
+            uid = append(account, "arrives just before renaming")
+            renamed = await change(http, "connections/rename", id="icloud-a", name="icloud-b")
+            assert renamed.status_code == 200, renamed.text
             with anyio.fail_after(20):
                 while not receiver.events:
                     await anyio.sleep(0.1)
         assert json.loads(new.read_text())["cursor"] == {"uidvalidity": validity, "last_uid": uid}
         assert json.loads(new.read_text())["queues"]["primary"] == []
         assert receiver.events[0]["data"]["mailbox"] == "icloud-b"
+
+        def connect():
+            client = IMAPClient("127.0.0.1", account.plain_port, ssl=False)
+            client.login(USER, PASSWORD)
+            return client
+
+        resumed = SentCopies(new.parent, USER, connect, delay=0)
+        assert len(resumed.pending()) == 1 and not old_dir.exists()
+        resumed.run_once()
+        assert not resumed.pending()
+        with connect() as client:
+            client.select_folder("Sent", readonly=True)
+            assert len(client.search(["HEADER", "Message-ID", message["Message-ID"]])) == 1
 
 
 def test_another_imap_mailbox_under_the_same_connection_starts_from_now(tmp_path, monkeypatch, receiver):

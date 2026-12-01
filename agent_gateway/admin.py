@@ -194,15 +194,6 @@ class AdminController:
                                    route.problem, "invalid_tool_configuration"), 400)
 
         def persist():
-            if action == "connections/rename":
-                from .server import connector_state_dir
-                directory = connector_state_dir(self.runtime.gateway.cfg, renaming[1])
-                # An unused IMAP connection already has an empty Sent folder.
-                # Check after draining MCP calls that could have queued a copy.
-                if directory.is_symlink() or any(
-                    entry.is_symlink() or entry.is_file() for entry in directory.rglob("*")
-                ):
-                    raise Refused("rename_requires_host", 409)
             refs = {c.oauth_ref for c in gateway.cfg.connections if c.oauth_ref}
             newly_active = refs - self.oauth.persisted
             invalidated = self.provisioning.invalidate_rename(state, *renaming[:2]) if renaming else []
@@ -787,8 +778,6 @@ class AdminController:
             old, new = body["id"], body["name"]
             if not admin_rename.identity(raw, section, old, new):
                 return {"revision": state["revision"], "id": old}
-            if any(c.socket and c.owner == old for c in self.runtime.gateway.cfg.connections):
-                raise Refused("rename_requires_host", 409)
             administrator = section == "members" and old == self.auth.owner
             if administrator:
                 state["admin_owner"] = new
@@ -891,8 +880,6 @@ class AdminController:
             name, renamed = body.get("id"), body.get("name")
             if not admin_rename.connection(self.store, state, name, renamed):
                 return {"revision": self.store.state["revision"], "id": name}
-            if any(renamed in target["bindings"] for target in state.get("mail_webhooks", {}).values()):
-                raise Refused("rename_requires_host", 409)
             result = await self._commit(state, operation, renaming=("connections", name, renamed))
             return {**result, "id": renamed}
         if operation in ("connections/save", "connections/preview", "connections/review-tools"):
@@ -973,6 +960,7 @@ class AdminController:
             name = body.get("id")
             if not any(c["id"] == name for c in raw["connections"]):
                 raise Refused("not_found", 404)
+            removed = self.runtime.gateway.cfg.connection(name)
             raw["connections"] = [c for c in raw["connections"] if c["id"] != name]
             raw["policy"] = [p for p in raw["policy"] if p["connection"] != name]
             state["locks"].pop(name, None)
@@ -986,7 +974,7 @@ class AdminController:
             # Messages still waiting for the Sent folder belong to the removed mailbox; a later
             # connection reusing this name must never file them.
             from .server import connector_state_dir
-            shutil.rmtree(connector_state_dir(self.runtime.gateway.cfg, name), ignore_errors=True)
+            shutil.rmtree(connector_state_dir(self.runtime.gateway.cfg, removed), ignore_errors=True)
             return result
         if operation == "permissions/connection":
             client_id, name, mode = body.get("client"), body.get("connection"), body.get("access")

@@ -171,9 +171,9 @@ def make_approver(cfg: Config, audit: Audit) -> Approver:
 MAIL_EVENT_KINDS = ("gmail", "imap")  # bundled connectors that can report new mail (docs/design.md 7.8)
 
 
-def connector_state_dir(cfg: Config, connection_id: str) -> Path:
+def connector_state_dir(cfg: Config, conn: ConnectionCfg) -> Path:
     """A connection's private directory; removed together with the connection."""
-    return cfg.audit.path.parent / "connectors" / connection_id
+    return cfg.audit.path.parent / "connectors" / f"{conn.service}.{conn.account}"
 
 
 class Gateway:
@@ -216,7 +216,7 @@ class Gateway:
         for conn in cfg.connections:
             own = {name: secrets[name] for name in conn.secret_names()}
             # Bundled mail connectors keep their state here: sent-mail copies, the new-mail cursor and outbox.
-            state_dir = connector_state_dir(cfg, conn.id) if bundled_kind(conn) in ("imap", "gmail") else None
+            state_dir = connector_state_dir(cfg, conn) if bundled_kind(conn) in ("imap", "gmail") else None
             extra = None
             if conn.id in web_mail_targets and bundled_kind(conn) in MAIL_EVENT_KINDS:
                 targets = web_mail_targets[conn.id]
@@ -881,6 +881,17 @@ def build_app(gateway: Gateway) -> Starlette:
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        # One release only: move mail state before connector processes start, never during checks.
+        from .catalog_sync import bundled_kind
+        current = runtime.gateway.cfg
+        for conn in current.connections:
+            if bundled_kind(conn) in MAIL_EVENT_KINDS:
+                old = current.audit.path.parent / "connectors" / conn.id
+                directory = connector_state_dir(current, conn)
+                if old.exists():
+                    if directory.exists():
+                        raise ValueError("both old and current mailbox state directories exist")
+                    old.rename(directory)
         # One release only: checks normalize in memory; service startup persists retirement.
         if admin:
             if admin.store.retired_fields:

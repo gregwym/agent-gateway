@@ -121,7 +121,6 @@ const messages = {
   invalid_member_name: ['Use 1–48 lowercase letters, digits, hyphens or underscores. Start with a letter.', '使用 1–48 个小写字母、数字、连字符或下划线，以字母开头。'],
   duplicate_member: ['This member name already exists. Choose a different name.', '已有成员使用这个名字，请使用不同名字。'],
   duplicate_identity: ['A member or group already uses this name.', '该名称已被成员或群组使用。'],
-  rename_requires_host: ['This name is used by the host or a connector with saved state. Rename it during host maintenance.', '宿主配置或有已保存状态的连接器使用此名称，请在停机维护时改名。'],
   duplicate_household: ['This group name already exists.', '此群组名称已存在。'],
   unknown_household: ['This group no longer exists. Refresh and select a group.', '此群组已不存在，请刷新并重新选择。'],
   unknown_agent: ['Select an existing Agent before assigning tool permissions.', '请先选择现有 Agent，再配置工具权限。'],

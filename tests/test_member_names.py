@@ -219,7 +219,7 @@ async def test_live_administrator_rename_keeps_passkey_and_retires_old_sessions(
         assert denied.json()['error'] == 'verification_failed'
 
 
-async def test_administrator_rename_requires_maintenance_for_socket_connections(tmp_path):
+async def test_administrator_with_socket_connection_can_rename_on_the_web(tmp_path):
     port = free_port()
     raw = approval_config(origin=f'http://localhost:{port}')
     raw['admin'] = {'owner': 'person_a', 'state': 'admin.enc'}
@@ -227,47 +227,9 @@ async def test_administrator_rename_requires_maintenance_for_socket_connections(
     next(c for c in raw['connections'] if c['id'] == 'notes-a')['socket'] = str(tmp_path / 'connector.sock')
     path.write_text(yaml.safe_dump(raw))
     async with web_gateway(tmp_path, path=path, port=port) as (_, http, origin, _):
-        await setup(http, origin, path)
-        denied = await change(http, 'members/rename', id='person_a', name='new-admin')
-        assert denied.status_code == 409 and denied.json()['error'] == 'rename_requires_host'
-        assert (await state(http))['owner'] == 'person_a'
-
-
-async def test_stopped_administrator_rename_keeps_original_passkey(tmp_path):
-    port = free_port()
-    async with web_gateway(tmp_path, port=port) as (gw, http, origin, path):
         key, _ = await setup(http, origin, path)
-        assert (await change(http, 'settings/language', language='zh-CN')).status_code == 200
-        with gw.gateway.approver._db(write=False) as db:
-            ddl = [row['sql'] for row in db.execute("SELECT sql FROM sqlite_master WHERE type='table' ORDER BY name")]
-    original = path.read_text()
-    raw = yaml.safe_load(original)
-    raw['admin']['owner'] = 'new-admin'
-    raw['principals'] = ['new-admin' if name == 'person_a' else name for name in raw['principals']]
-    for entry in raw['clients']:
-        if entry.get('principal') == 'person_a':
-            entry['principal'] = 'new-admin'
-    for entry in raw['connections']:
-        if entry['owner'] == 'person_a':
-            entry['owner'] = 'new-admin'
-    for entry in raw['policy']:
-        entry['principals'] = ['new-admin' if name == 'person_a' else name for name in entry['principals']]
-    updated = path.with_name('updated.yaml')
-    updated.write_text(yaml.safe_dump(raw))
-    command = [sys.executable, '-m', 'agent_gateway.cli', 'admin', '-c', str(path), 'rename',
-               'member', 'person_a', 'new-admin', '--updated-config', str(updated)]
-    report = json.loads((await anyio.run_process(command)).stdout)
-    assert 'admin' in report['host_fields'] and path.read_text() == original
-    await anyio.run_process([*command, '--write'])
-    assert yaml.safe_load(path.read_text())['admin']['owner'] == 'new-admin'
-    async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, path):
+        renamed = await change(http, 'members/rename', id='person_a', name='new-admin')
+        assert renamed.status_code == 200 and renamed.json()['sign_in_required']
         await login(http, key, origin)
-        view = await state(http)
-        assert view['owner'] == 'new-admin' and view['language'] == 'zh-CN'
+        assert (await state(http))['owner'] == 'new-admin'
         assert key.user_handle == b'person_a'
-        assert not any(member['id'] == 'person_a' for member in view['members'])
-        assert next(k for k in view['passkeys'] if k['id'] == key.id.hex())['principal'] == 'new-admin'
-        assert (await change(http, 'members/add', id='confirmed')).status_code == 200
-        assert (await change(http, 'members/enroll', id='confirmed')).status_code == 200
-        with gw.gateway.approver._db(write=False) as db:
-            assert [row['sql'] for row in db.execute("SELECT sql FROM sqlite_master WHERE type='table' ORDER BY name")] == ddl

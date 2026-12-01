@@ -320,18 +320,6 @@ def cmd_admin(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     if not cfg.admin:
         raise ConfigError("web administration is not enabled")
-    if args.action == "rename":
-        from pathlib import Path
-        from .maintenance_rename import rename
-
-        if not all((args.kind, args.old, args.new)):
-            raise ConfigError("rename needs an entity kind, the old ID and the new ID")
-        try:
-            report = anyio.run(rename, Path(args.config), cfg, resolve_secrets(cfg), args)
-        except Refused as exc:
-            raise ConfigError(exc.code) from None
-        print(json.dumps(report))
-        return 0
     approver = PasskeyApprover(cfg.approvals, Audit(cfg.audit.path, cfg.audit.retention_days))
     store = ManagedStore(Gateway(cfg, Lock.load(cfg.lock_file), resolve_secrets(cfg), Audit(None)))
     try:
@@ -421,14 +409,8 @@ def main(argv: list[str] | None = None) -> int:
     p_approval.add_argument("action", choices=["enroll", "passkeys", "forget", "requests", "cancel"])
     p_approval.add_argument("name", nargs="?", help="a person (enroll), a passkey id (forget) or a request id (cancel)")
     p_approval.set_defaults(func=cmd_approval)
-    p_admin = with_config("admin", "get the private setup link or rename a host-bound ID with the gateway stopped")
-    p_admin.add_argument("action", choices=["setup", "rename"])
-    p_admin.add_argument("kind", nargs="?", choices=["member", "group", "connection"])
-    p_admin.add_argument("old", nargs="?")
-    p_admin.add_argument("new", nargs="?")
-    p_admin.add_argument("--write", action="store_true", help="apply a rename after stopping all affected services")
-    p_admin.add_argument("--updated-config", help="prepared host YAML with the audited rename references")
-    p_admin.add_argument("--sidecar-dir", help="state directory of an affected sidecar")
+    p_admin = with_config("admin", "get the private setup link")
+    p_admin.add_argument("action", choices=["setup"])
     p_admin.add_argument("--rotate", action="store_true", help="invalidate the previous setup link")
     p_admin.set_defaults(func=cmd_admin)
 

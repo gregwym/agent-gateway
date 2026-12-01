@@ -128,6 +128,14 @@ class MailEvents:
 
     def _deliver(self, state: dict[str, Any], now: float) -> None:
         queues = state["queues"]
+        renamed = False
+        for key in self._targets:
+            for entry in queues.get(key, ()):
+                if entry["data"]["mailbox"] != self.mailbox:
+                    entry["data"]["mailbox"] = self.mailbox
+                    renamed = True
+        if renamed:
+            self._save(state)
         pending = [key for key in self._targets if queues.get(key) and now >= self._delivery_wait.get(key, (0, 0))[0]]
         if not pending:
             return

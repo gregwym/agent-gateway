@@ -17,7 +17,6 @@ from service_helpers import free_port
 from test_admin import change, rpc, setup, state, web_gateway
 
 from agent_gateway.config import ConnectionCfg, load_config
-from agent_gateway.maintenance_rename import host_config
 from agent_gateway.plugins import IMAGE_PLUGINS_ENV, Plugin, connector_plugins
 from agent_gateway.upstream import open_client
 
@@ -95,7 +94,7 @@ async def test_image_sidecar_connector_review_call_and_stop(tmp_path, socket_dir
             # The connector is the sidecar's child, not the gateway's.
             pid, parent, scope = started.read_text().split()
             assert int(parent) == sidecar.pid != os.getpid()
-            assert scope == "notes-sidecar.notes-sidecar.person_a"
+            assert scope == "notes-sidecar.notes-sidecar"
             assert alive(int(pid))
         # The gateway closed its connection, so the sidecar stopped the connector.
         with anyio.fail_after(10):
@@ -118,33 +117,22 @@ async def test_sidecar_connector_gets_only_its_connection_environment(socket_dir
     assert "HOME=/sidecar-home" in dump and "SIDECAR_PRIVATE" not in dump
 
 
-async def test_stopped_member_rename_moves_only_the_affected_sidecar_state(tmp_path, socket_dir):
+async def test_member_rename_keeps_sidecar_account_and_access(tmp_path, socket_dir):
     socket = socket_dir / "control.sock"
     port = free_port()
     raw = approval_config(origin=f"http://localhost:{port}")
     raw["admin"] = {"owner": "person_a", "state": "admin.enc"}
-    connection = next(row for row in raw["connections"] if row["id"] == "notes-b")
-    connection["socket"] = str(socket)
+    next(row for row in raw["connections"] if row["id"] == "notes-b")["socket"] = str(socket)
     with running_sidecar(socket):
         path = await prepare(tmp_path, raw)
-    root = tmp_path / "sidecar-state"
-    original = root / "notes.person_b.person_b"
-    untouched = root / "notes.person_a.person_a"
-    original.mkdir(parents=True)
-    untouched.mkdir()
-    (original / "sample").write_text("preserve existing sidecar state")
-    updated = path.with_name("updated.yaml")
-    expected = host_config(load_config(path), "members", "person_b", "renamed-member")
-    updated.write_text(yaml.safe_dump(expected.model_dump(mode="json")))
-    command = [sys.executable, "-m", "agent_gateway.cli", "admin", "-c", str(path), "rename",
-               "member", "person_b", "renamed-member", "--updated-config", str(updated), "--sidecar-dir", str(root)]
-    preview = json.loads((await anyio.run_process(command)).stdout)
-    assert preview["state_directories"] == 1 and original.exists()
-    await anyio.run_process([*command, "--write"])
-    assert not original.exists() and untouched.exists()
-    assert (root / "notes.person_b.renamed-member" / "sample").read_text() == "preserve existing sidecar state"
-    with running_sidecar(socket):
-        async with web_gateway(tmp_path, path=path, port=port) as (_, _, origin, _):
+        async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, _):
+            await setup(http, origin, path)
+            async with agent(origin + "/mcp", TOKEN_B) as client:
+                assert "account=person_b" in text_of(await client.call_tool("b_whoami", {}))
+            renamed = await change(http, "members/rename", id="person_b", name="renamed-member")
+            assert renamed.status_code == 200, renamed.text
+            conn = gw.app.state.runtime.gateway.cfg.connection("notes-b")
+            assert conn.account == "person_b" and conn.owner == "renamed-member"
             async with agent(origin + "/mcp", TOKEN_B) as client:
                 result = await client.call_tool("b_whoami", {})
                 assert not result.is_error and "account=person_b" in text_of(result)

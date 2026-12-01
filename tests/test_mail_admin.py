@@ -111,7 +111,9 @@ async def test_one_connection_checks_both_protocols_and_requires_exact_send_appr
                 # The Sent copy waits in this connection's private state directory; it never delays the result.
                 assert messages[0][0] == ['TO:<ok@example.test>']
                 assert outcome['sent_copy']['status'] == 'pending'
-                state_dir = gw.app.state.admin.runtime.gateway.cfg.audit.path.parent / 'connectors' / conn['id']
+                from agent_gateway.server import connector_state_dir
+                cfg = gw.app.state.admin.runtime.gateway.cfg
+                state_dir = connector_state_dir(cfg, cfg.connection(conn['id']))
                 (record,) = state_dir.glob('sent-*/*.eml')
                 assert record.read_bytes() == messages[0][1]
                 assert state_dir.stat().st_mode & 0o777 == 0o700 and record.stat().st_mode & 0o777 == 0o600
