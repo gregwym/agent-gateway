@@ -191,8 +191,9 @@ class ApprovalDispatcher:
                 people = " or ".join(self.store.identity_label(person) for person in json.loads(row["approvers"]))
                 message += f" Ask {people} to use their Passkey at {data['approval_url']}."
         if status in ACTIVE:
-            message += (" With a configured local CLI and the original token file, run agw status with this "
-                        "idempotency_key and --wait in a background process, then use the host's completion "
+            message += (" With a configured local CLI and the original token file, run "
+                        "agw status --wait --url URL --token-file PATH -- KEY in a background process "
+                        "(KEY is this idempotency_key). Use the host's completion "
                         "callback to wake the assistant. Otherwise, check once with gateway_call_tool and "
                         "only the same idempotency_key (wait_seconds=0); do not resubmit the operation.")
         if status == "execution_unknown":

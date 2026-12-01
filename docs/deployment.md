@@ -273,13 +273,15 @@ docker compose run --rm admin approval enroll person_a
 项目不在 PyPI 发布，不按同名包安装。
 
 ```sh
-agw status '原 idempotency_key' --wait \
+agw status --wait \
   --url https://gateway.example.ts.net/mcp \
-  --token-file '/私密存储返回的文件路径'
+  --token-file '/私密存储返回的文件路径' \
+  -- '原 idempotency_key'
 ```
 
 `--url` 和 `--token-file` 必填。URL 使用网关的 HTTPS MCP 地址，不带用户名、密码、查询参数或片段。
 HTTP 仅供 loopback 隔离测试；客户端拒绝重定向且不读取环境代理。原 key 为 1–128 个英文字母、数字或 `._~-` 字符。
+所有选项放在 `--` 前，原 key 放在它后面；网关生成的 key 可能以 `-` 开头，`--` 使它按原值读取。
 不要把审批链接、别的 Agent 的申请号或新生成的 key 当作原 key。
 
 令牌必须与原 MCP 调用使用的 Agent token 相同，同一成员的其他 Agent token 不能查询。

@@ -113,11 +113,13 @@ For a local background wait, install this repository on the Agent's computer
 and run the client command with the **same Agent token** that submitted the call:
 
 ```sh
-agw status 'original-idempotency-key' --wait \
+agw status --wait \
   --url https://gateway.example.ts.net/mcp \
-  --token-file '/private/path/to/agent-token'
+  --token-file '/private/path/to/agent-token' \
+  -- 'original-idempotency-key'
 ```
 
+The `--` ends option parsing, so a key beginning with `-` is read literally.
 The command only queries the saved operation. It waits through approval and
 execution, then prints the Gateway response as JSON. Without `--wait`, it takes
 one snapshot. Each request waits up to 20 seconds; `--wait` has no overall time

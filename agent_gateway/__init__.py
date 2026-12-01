@@ -1,3 +1,3 @@
 """Personal / family MCP gateway."""
 
-__version__ = "0.41.0"
+__version__ = "0.41.1"

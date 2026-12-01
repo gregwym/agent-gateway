@@ -32,14 +32,31 @@ def token_file(tmp_path, token=TOKEN_A):
 async def cli(path, url, key, *flags, env=None):
     with anyio.fail_after(15):
         return await anyio.run_process([
-            sys.executable, "-m", "agent_gateway", "status", key,
-            "--url", url, "--token-file", str(path), *flags,
+            sys.executable, "-m", "agent_gateway", "status",
+            "--url", url, "--token-file", str(path), *flags, "--", key,
         ], check=False, env=env)
 
 
 async def submit(client, text):
     result = await client.call_tool("a_add_note", {"folder": "family", "text": text})
     return result.structured_content["idempotency_key"]
+
+
+@pytest.mark.parametrize("key", ["-RCpb5h7wqLQVU5toPsh0_NFsK4leT9P", "--original-key", "-h"])
+async def test_cli_reads_keys_that_look_like_options(tmp_path, key):
+    async with running_gateway(await prepare(tmp_path, approval_config())) as gateway:
+        page = Page(gateway.base)
+        await page.enroll(gateway.gateway, "person_a")
+        async with agent(gateway.url, TOKEN_A) as client:
+            await client.call_tool("gateway_call_tool", {
+                "idempotency_key": key, "connection": "notes-a", "tool": "service_notes_add_note",
+                "arguments": {"folder": "family", "text": "still pending"}, "background": True,
+            })
+        result = await cli(token_file(tmp_path), gateway.url, key)
+        assert result.returncode == 0 and result.stderr == b""
+        assert json.loads(result.stdout)["structuredContent"]["idempotency_key"] == key
+        assert json.loads(result.stdout)["structuredContent"]["status"] == "pending"
+        assert len(gateway.gateway.approver.requests()) == 1
 
 
 async def test_background_cli_waits_through_pending_and_returns_original_output_once(tmp_path, monkeypatch):
