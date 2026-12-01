@@ -78,8 +78,6 @@ class RequestStore:
         setup = sqlite3.connect(path, timeout=10)
         try:
             setup.executescript(_SCHEMA + extra_schema)
-            if "preview" not in {row[1] for row in setup.execute("PRAGMA table_info(requests)")}:
-                setup.execute("ALTER TABLE requests ADD COLUMN preview TEXT")  # stores created before previews
         finally:
             setup.close()
 

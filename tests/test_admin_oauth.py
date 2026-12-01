@@ -242,7 +242,7 @@ async def test_gmail_organize_scope_does_not_auto_grant_tools_or_expose_send(tmp
         assert 'send_message' not in tools and all(tools[name]['permissions']['agent-a'] == 'deny' for name in organize)
 
 
-async def test_legacy_gmail_client_joins_system_pool_without_reauthorizing(tmp_path):
+async def test_gmail_default_keeps_system_client_and_retires_duplicate_at_startup(tmp_path):
     port = free_port()
     raw = approval_config(origin=f"http://localhost:{port}")
     raw["admin"] = {"owner": "person_a", "state": "admin.enc"}
@@ -252,6 +252,8 @@ async def test_legacy_gmail_client_joins_system_pool_without_reauthorizing(tmp_p
         store = gw.app.state.admin.store
         previous = store.candidate()
         previous["gmail_client"] = {"client_id": "test-web-client", "client_secret": "very-secret-client"}
+        previous["oauth_clients"] = {"gmail": {**previous["gmail_client"], "issuer": "https://accounts.google.com", "auth_method": "client_secret_post"}}
+        previous["gmail_oauth_client"] = "gmail"
         store.save(previous)
 
     async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, _):
@@ -274,7 +276,7 @@ async def test_legacy_gmail_client_joins_system_pool_without_reauthorizing(tmp_p
         denied = await change(http, "oauth/start", **args, settings={"oauth_client": "unrelated"})
         assert denied.status_code == 409
         persisted = json.loads(gw.app.state.admin.store.file.get("state"))
-        assert persisted["gmail_client"] == previous["gmail_client"]
+        assert "gmail_client" not in persisted
         assert b"very-secret-client" not in (tmp_path / "admin.enc").read_bytes()
         duplicate = await change(http, "oauth-clients/save", id="gmail-copy", issuer="https://accounts.google.com",
                                  **previous["gmail_client"])

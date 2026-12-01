@@ -84,12 +84,12 @@ def gmail_events(tmp_path, google, receiver, refresh="1//refresh-token-a", *, se
         google.add_account(refresh, CLIENT_ID, CLIENT_SECRET)
     gmail = Gmail(CLIENT_ID, CLIENT_SECRET, refresh, google.base, f"{google.base}/token")
     target = DeliveryTarget(receiver.url, "person.mail.new", secret)
-    return MailEvents(tmp_path / "state", "gmail-a", GmailSource(gmail), {"": target},
-                      clock=clock or Clock(), legacy=True)
+    return MailEvents(tmp_path / "state", "gmail-a", GmailSource(gmail), {"primary": target},
+                      clock=clock or Clock())
 
 
 def saved(tmp_path) -> dict:
-    return json.loads((tmp_path / "state" / "mail-events.json").read_text())
+    return json.loads((tmp_path / "state" / "mail-events-web.json").read_text())
 
 
 def test_gmail_reports_mail_that_reaches_the_inbox_with_identifiers_only(tmp_path, google, receiver):
@@ -120,7 +120,7 @@ def test_gmail_reports_mail_that_reaches_the_inbox_with_identifiers_only(tmp_pat
     assert "shipped" not in text and "Private body" not in text and "sender@example" not in text
     # Only the history was asked for: no message was opened.
     assert {path for _, path in google.requests} <= {"/token", "/gmail/v1/users/me/history"}
-    assert saved(tmp_path)["outbox"] == []
+    assert saved(tmp_path)["queues"]["primary"] == []
     # As from Google, the history names messages by id and threadId only: no labels to filter on.
     page = events.source.gmail.get("history", [("startHistoryId", "1000"), ("labelId", "INBOX")])
     assert all(set(item["message"]) == {"id", "threadId"}
@@ -154,7 +154,7 @@ def test_an_undelivered_event_keeps_its_delivery_id_across_retries_and_restarts(
     assert [status for _, status in receiver.attempts] == [503, 503, 202]
     assert len({delivery for delivery, _ in receiver.attempts}) == 1
     assert receiver.events[0]["data"]["message_ids"] == ["18c0b1"]
-    assert saved(tmp_path)["outbox"] == []
+    assert saved(tmp_path)["queues"]["primary"] == []
 
 
 def test_multitarget_checks_once_and_retries_only_undelivered_destinations(tmp_path, google, receiver):
@@ -230,7 +230,7 @@ def test_a_refused_signature_keeps_the_event_and_a_refused_body_does_not_block_l
     google.add_message(refresh, "18c0c1", raw("one"))
     clock.later()
     wrong.run_once()
-    assert receiver.attempts[0][1] == 401 and len(saved(tmp_path)["outbox"]) == 1
+    assert receiver.attempts[0][1] == 401 and len(saved(tmp_path)["queues"]["primary"]) == 1
 
     # The secret is corrected (a new process); the receiver refuses this body for good.
     fixed = gmail_events(tmp_path, google, receiver, refresh, clock=clock)
@@ -239,7 +239,7 @@ def test_a_refused_signature_keeps_the_event_and_a_refused_body_does_not_block_l
     clock.later(300)
     fixed.run_once()
     assert [status for _, status in receiver.attempts] == [401, 400, 202]
-    assert receiver.events[0]["data"]["message_ids"] == ["18c0c2"] and saved(tmp_path)["outbox"] == []
+    assert receiver.events[0]["data"]["message_ids"] == ["18c0c2"] and saved(tmp_path)["queues"]["primary"] == []
 
 
 def test_an_expired_gmail_history_reports_what_arrived_since_the_last_good_check(tmp_path, google, receiver):
@@ -287,7 +287,7 @@ def test_large_batches_are_split_and_an_unreachable_receiver_keeps_a_bounded_out
         google.add_message(refresh, f"18c0f{n}", raw(f"later {n}"))
         clock.later(300)
         events.run_once()
-    outbox = saved(tmp_path)["outbox"]
+    outbox = saved(tmp_path)["queues"]["primary"]
     assert [entry["data"]["message_ids"] for entry in outbox] == [["18c0f1"], ["18c0f2"], ["18c0f3"]]
 
 
@@ -319,9 +319,9 @@ def test_a_second_process_of_the_same_connection_stays_out(tmp_path, google, rec
     with open(tmp_path / "state" / "mail-events.lock", "a") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         events.run_once()
-        assert not (tmp_path / "state" / "mail-events.json").exists() and google.requests == []
+        assert not (tmp_path / "state" / "mail-events-web.json").exists() and google.requests == []
     events.run_once()
-    assert (tmp_path / "state" / "mail-events.json").exists()
+    assert (tmp_path / "state" / "mail-events-web.json").exists()
 
 
 def append(account, subject: str, when: datetime | None = None) -> int:
@@ -344,7 +344,7 @@ def flags(account, uid: int):
 def imap_events(tmp_path, account, receiver, clock):
     mailbox = Mailbox("localhost", account.front.port, USER, PASSWORD)
     target = DeliveryTarget(receiver.url, "person.mail.new", SIGNING_SECRET)
-    return MailEvents(tmp_path / "state", "icloud-a", ImapSource(mailbox), {"": target}, clock=clock, legacy=True)
+    return MailEvents(tmp_path / "state", "icloud-a", ImapSource(mailbox), {"primary": target}, clock=clock)
 
 
 def test_imap_reports_new_uids_without_marking_anything_read(tmp_path, monkeypatch, receiver):
@@ -378,7 +378,7 @@ def test_a_renumbered_imap_inbox_reports_what_arrived_since_the_last_good_check(
         validity = state["cursor"]["uidvalidity"]
         # As if the server had given INBOX a new UIDVALIDITY since the last check.
         state["cursor"] = {"uidvalidity": validity + 1, "last_uid": 9}
-        (tmp_path / "state" / "mail-events.json").write_text(json.dumps(state))
+        (tmp_path / "state" / "mail-events-web.json").write_text(json.dumps(state))
         fresh = append(account, "after the last check")
         moved = move_to_inbox(account, "archived a month ago", datetime.now(timezone.utc) - timedelta(days=30))
 
@@ -412,7 +412,8 @@ def move_to_inbox(account, subject: str, when: datetime) -> int:
 
 
 def events_config(google: FakeGoogle, url: str, **entry) -> dict:
-    out = copy.deepcopy(base_config())
+    out = approval_config()
+    out["admin"] = {"owner": "person_a", "state": "admin.enc"}
     out["connections"] = [{
         "id": "gmail-a", "service": "gmail", "account": "person_a", "owner": "person_a", "transport": "stdio",
         "command": [sys.executable, "-m", "agent_gateway.connectors.gmail"],
@@ -422,8 +423,25 @@ def events_config(google: FakeGoogle, url: str, **entry) -> dict:
         "tools": [{"upstream": "search_messages", "name": "a_gmail_search_messages"}],
     }]
     out["policy"] = [{"principals": ["person_a"], "connection": "gmail-a", "tools": ["a_gmail_search_messages"], "effect": "allow"}]
-    out["mail_events"] = [{"connection": "gmail-a", "url": url, "type": "person.mail.new", "secret": "mail_events_signing", **entry}]
     return out
+
+
+def managed_store(path):
+    from agent_gateway.admin_config import ManagedStore
+    from agent_gateway.audit import Audit
+    from agent_gateway.cli import resolve_secrets
+    from agent_gateway.lock import Lock
+    from agent_gateway.server import Gateway
+    cfg = load_config(path)
+    return ManagedStore(Gateway(cfg, Lock.load(cfg.lock_file), resolve_secrets(cfg), Audit(None)))
+
+
+def seed_webhook(path, url, connections):
+    store = managed_store(path)
+    state = store.candidate()
+    state["mail_webhooks"] = {"test": {"url": url, "event_type": "person.mail.new", "secret": SIGNING_SECRET,
+                                        "bindings": {connection: "primary" for connection in connections}}}
+    store.save(state)
 
 
 SECRETS = {"gmail_client_secret": CLIENT_SECRET, "gmail_token_a": "1//refresh-token-a", "mail_events_signing": SIGNING_SECRET}
@@ -433,19 +451,20 @@ async def test_the_gateway_starts_the_watcher_for_a_configured_connection(tmp_pa
     google.add_account("1//refresh-token-a", CLIENT_ID, CLIENT_SECRET)
     google.add_message("1//refresh-token-a", "18c0a7", raw("before"))
     path = await prepare(tmp_path / "gw", events_config(google, receiver.url), secrets=SECRETS)
+    seed_webhook(path, receiver.url, ["gmail-a"])
     state = load_config(path).audit.path.parent / "connectors" / "gmail-a"
     state.mkdir(parents=True)
     # A cursor saved before a restart; mail arrived while the gateway was down.
-    (state / "mail-events.json").write_text(json.dumps({"cursor": {"history_id": "1001"}, "checked_at": time.time() - 60, "outbox": []}))
+    (state / "mail-events-web.json").write_text(json.dumps({"cursor": {"history_id": "1001"}, "checked_at": time.time() - 60, "queues": {"primary": []}}))
     google.add_message("1//refresh-token-a", "18c0a8", raw("while the gateway was down"))
     async with running_gateway(path) as gw:
         with anyio.fail_after(20):
             while not receiver.events:
                 await anyio.sleep(0.1)
-        assert gw.gateway.upstreams["gmail-a"].extra_env["AGW_MAIL_EVENTS_MAILBOX"] == "gmail-a"
+        assert gw.app.state.runtime.gateway.upstreams["gmail-a"].extra_env["AGW_MAIL_EVENTS_MAILBOX"] == "gmail-a"
     assert receiver.events[0]["type"] == "person.mail.new"
     assert receiver.events[0]["data"] == {"mailbox": "gmail-a", "message_ids": ["18c0a8"]}
-    assert SIGNING_SECRET not in json.dumps(json.loads((state / "mail-events.json").read_text()))
+    assert SIGNING_SECRET not in json.dumps(json.loads((state / "mail-events-web.json").read_text()))
 
 
 async def test_admin_commands_never_watch(tmp_path, google, receiver):
@@ -453,64 +472,26 @@ async def test_admin_commands_never_watch(tmp_path, google, receiver):
     # `agw lock` (run by prepare: a new FakeGoogle port is a new set of connections) starts the
     # connector to read its tools; it gets no state directory.
     path = await prepare(tmp_path, events_config(google, receiver.url), secrets=SECRETS)
-    assert not (load_config(path).audit.path.parent / "connectors" / "gmail-a" / "mail-events.json").exists()
+    assert not (load_config(path).audit.path.parent / "connectors" / "gmail-a" / "mail-events-web.json").exists()
     assert ("GET", "/gmail/v1/users/me/profile") not in google.requests
 
 
-async def test_check_lists_the_events_and_reports_an_entry_without_a_mail_connection(tmp_path, google, receiver, capsys):
-    raw_config = events_config(google, receiver.url)
-    path = await prepare(tmp_path / "ok", raw_config, secrets=SECRETS)
-    assert cli.main(["check", "-c", str(path)]) == 0
-    out = capsys.readouterr().out
-    assert "new-mail events: gmail-a -> 127.0.0.1 (type person.mail.new)" in out and SIGNING_SECRET not in out
-
-    raw_config["mail_events"].append({"connection": "notes-a", "url": receiver.url, "type": "x", "secret": "mail_events_signing"})
-    path = await prepare(tmp_path / "other", raw_config, secrets=SECRETS)
-    assert cli.main(["check", "-c", str(path)]) == 1
-    assert "mail_events notes-a: no bundled Gmail or IMAP connection has this id" in capsys.readouterr().err
-
-    missing = await prepare(tmp_path / "missing", events_config(google, receiver.url), lock=False,
-                            secrets={k: v for k, v in SECRETS.items() if k != "mail_events_signing"})
-    shutil.copy(tmp_path / "ok" / "tools.lock.json", tmp_path / "missing" / "tools.lock.json")
-    assert cli.main(["check", "-c", str(missing)]) == 1
-    assert "secrets missing from the store: mail_events_signing" in capsys.readouterr().err
+STUB = SimpleNamespace(base="http://127.0.0.1:9")
 
 
-STUB = SimpleNamespace(base="http://127.0.0.1:9")  # a Google address for configurations that are only loaded
-
-
-@pytest.mark.parametrize(("change", "message"), [
-    ({"url": "http://hooks.example.test/x"}, "url must be https"),
-    ({"url": "https://user:pw@hooks.example.test/x"}, "put credentials in the secret store"),
-    ({"type": "bad\ntype"}, "type"),
-    ({"connection": "Not A Name"}, "connection"),
-])
-def test_a_mail_events_entry_is_checked_when_the_configuration_is_loaded(tmp_path, change, message):
-    raw_config = events_config(STUB, "https://hooks.example.test/v1/webhooks/x")
-    raw_config["mail_events"][0].update(change)
+def test_host_mail_events_are_rejected(tmp_path):
+    config = base_config()
+    config["mail_events"] = []
     path = tmp_path / "gateway.yaml"
-    path.write_text(yaml.safe_dump(raw_config))
-    with pytest.raises(ConfigError, match=message):
+    path.write_text(yaml.safe_dump(config))
+    with pytest.raises(ConfigError, match="mail_events"):
         load_config(path)
-
-
-def test_mail_events_need_one_entry_per_connection_and_a_secret_store(tmp_path):
-    raw_config = events_config(STUB, "https://hooks.example.test/v1/webhooks/x")
-    raw_config["mail_events"].append(dict(raw_config["mail_events"][0]))
-    (tmp_path / "a.yaml").write_text(yaml.safe_dump(raw_config))
-    with pytest.raises(ConfigError, match="duplicate mail_events connection"):
-        load_config(tmp_path / "a.yaml")
-    raw_config["mail_events"].pop()
-    raw_config.pop("secrets")
-    raw_config["connections"][0]["secret_env"] = {}
-    (tmp_path / "b.yaml").write_text(yaml.safe_dump(raw_config))
-    with pytest.raises(ConfigError, match="mail_events needs a `secrets:` store"):
-        load_config(tmp_path / "b.yaml")
 
 
 async def test_the_gateway_starts_the_watcher_for_an_imap_connection(tmp_path, receiver):
     with mail_account(tmp_path / "imap", USER, PASSWORD) as account:
-        raw_config = copy.deepcopy(base_config())
+        raw_config = approval_config()
+        raw_config["admin"] = {"owner": "person_a", "state": "admin.enc"}
         raw_config["connections"] = [{
             "id": "icloud-a", "service": "icloud-mail", "account": "person_a", "owner": "person_a", "transport": "stdio",
             "command": [sys.executable, "-m", "agent_gateway.connectors.imap_mail"],
@@ -520,15 +501,15 @@ async def test_the_gateway_starts_the_watcher_for_an_imap_connection(tmp_path, r
             "tools": [{"upstream": "list_mailboxes", "name": "a_mail_list_mailboxes"}],
         }]
         raw_config["policy"] = [{"principals": ["person_a"], "connection": "icloud-a", "tools": ["a_mail_list_mailboxes"], "effect": "allow"}]
-        raw_config["mail_events"] = [{"connection": "icloud-a", "url": receiver.url, "type": "person.mail.new", "secret": "signing"}]
         path = await prepare(tmp_path / "gw", raw_config, secrets={"mail_a": PASSWORD, "signing": SIGNING_SECRET})
         with IMAPClient("127.0.0.1", account.plain_port, ssl=False) as client:
             client.login(USER, PASSWORD)
             validity = int(client.select_folder("INBOX", readonly=True)[b"UIDVALIDITY"])
+        seed_webhook(path, receiver.url, ["icloud-a"])
         state = load_config(path).audit.path.parent / "connectors" / "icloud-a"
         state.mkdir(parents=True)
-        (state / "mail-events.json").write_text(json.dumps({"cursor": {"uidvalidity": validity, "last_uid": 104},
-                                                            "checked_at": time.time() - 60, "outbox": []}))
+        (state / "mail-events-web.json").write_text(json.dumps({"cursor": {"uidvalidity": validity, "last_uid": 104},
+                                                            "checked_at": time.time() - 60, "queues": {"primary": []}}))
         uid = append(account, "while the gateway was down")
         async with running_gateway(path):
             with anyio.fail_after(20):
@@ -546,11 +527,12 @@ async def test_a_connection_managed_in_the_web_administration_keeps_its_events(t
     port = free_port()
     path = await prepare(tmp_path / "gateway", web_config(port, STUB, "https://hooks.example.test/v1/webhooks/x"),
                          secrets={**BASE_SECRETS, **SECRETS})
+    seed_webhook(path, "https://hooks.example.test/v1/webhooks/x", ["gmail-a"])
     async with web_gateway(tmp_path / "gateway", path=path, port=port) as (gw, http, origin, path):
         await setup(http, origin, path)
         before = gw.app.state.runtime.gateway
         # An edit in the web form: the connection then lives in the web-managed state, whose form has
-        # no field for a webhook; the host-level mail_events still reaches the connector.
+        # The connection edit must retain the independently stored web destination.
         saved = await change(http, "connections/save", kind="gmail", id="gmail-a", owner="person_a",
                              settings={"client_id": CLIENT_ID},
                              credentials={"client_secret": CLIENT_SECRET, "refresh_token": "1//refresh-token-new"})
@@ -558,19 +540,18 @@ async def test_a_connection_managed_in_the_web_administration_keeps_its_events(t
         assert "gmail-a" in [c["id"] for c in gw.app.state.admin.store.state["config"]["connections"]]
         upstream = gw.app.state.runtime.gateway.upstreams["gmail-a"]
         assert gw.app.state.runtime.gateway is not before and upstream.state_dir is not None
-        assert upstream.extra_env == {"AGW_MAIL_EVENTS_URL": "https://hooks.example.test/v1/webhooks/x",
-                                      "AGW_MAIL_EVENTS_TYPE": "person.mail.new", "AGW_MAIL_EVENTS_SECRET": SIGNING_SECRET,
-                                      "AGW_MAIL_EVENTS_MAILBOX": "gmail-a"}
+        assert upstream.extra_env["AGW_MAIL_EVENTS_MAILBOX"] == "gmail-a"
+        assert json.loads(upstream.extra_env["AGW_MAIL_EVENTS_TARGETS"])["primary"]["secret"] == SIGNING_SECRET
+
 
 
 def web_config(port: int, google, url: str, **entry) -> dict:
-    """The Gmail connection with mail_events, plus web administration."""
+    """A mail connection with web administration."""
     out = approval_config(origin=f"http://localhost:{port}")
     out["admin"] = {"owner": "person_a", "state": "admin.enc"}
     mail = events_config(google, url, **entry)
     out["connections"] += mail["connections"]
     out["policy"] += mail["policy"]
-    out["mail_events"] = mail["mail_events"]
     return out
 
 
@@ -595,18 +576,16 @@ async def test_gateway_restart_does_not_retry_a_target_that_confirmed_while_anot
         refresh = SECRETS["gmail_token_a"]
         google.add_account(refresh, CLIENT_ID, CLIENT_SECRET)
         config = web_config(free_port(), google, receiver.url)
-        config["mail_events"] = []
         path = await prepare(tmp_path, config, secrets={**BASE_SECRETS, **SECRETS})
         cfg = load_config(path)
         store = EncryptedFileStore(cfg.admin.state, cfg.secrets.key_file)
-        store.set("state", json.dumps({
-            "revision": 0, "config": {}, "secrets": {}, "locks": {},
-            "mail_webhooks": {
+        initial = managed_store(path).candidate()
+        initial["mail_webhooks"] = {
                 name: {"label": name, "url": destination.url, "event_type": "mail.new",
                        "secret": SIGNING_SECRET, "bindings": {"gmail-a": name}}
                 for name, destination in (("slow", slow), ("fast", receiver))
-            },
-        }))
+            }
+        store.set("state", json.dumps(initial))
         outbox_path = cfg.audit.path.parent / "connectors" / "gmail-a" / "mail-events-web.json"
         outbox_path.parent.mkdir(parents=True)
         outbox_path.write_text(json.dumps({"cursor": {"history_id": "1000"}, "checked_at": time.time() - 60}))
@@ -651,19 +630,16 @@ async def test_webhook_configuration_requires_confirmation_and_reloads_both_mail
         path = await prepare(tmp_path / "gateway", config, secrets={**BASE_SECRETS, **SECRETS, "imap-password": PASSWORD})
         operation = "settings/mail-webhooks"
         first = {"id": "", "new_id": "primary", "url": first_url, "event_type": "mail.new", "secret": signing_key,
-                 "connections": ["gmail-a", "imap-a"], "take_over": False}
+                 "connections": ["gmail-a", "imap-a"]}
         async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, path):
             assert (await http.post("/admin/api/" + operation, json=first)).status_code == 401
             key, _ = await setup(http, origin, path)
             current = await state(http)
-            assert current["mail_webhooks"]["host_managed"] == ["gmail-a"]
+            assert "host_managed" not in current["mail_webhooks"]
             pending = await http.post("/admin/api/" + operation, json={**first, "revision": current["revision"]})
             assert pending.json()["error"] == "admin_confirmation_required"
-            first["take_over"] = True
             invalid = await change(http, operation, **{**first, "url": first_url + "?leak=key"})
             assert invalid.json()["error"] == "mail_webhook_invalid"
-            refused = await change(http, operation, **{**first, "take_over": False})
-            assert refused.json()["error"] == "mail_webhook_takeover_required"
             reply = await change(http, operation, **first)
             assert reply.status_code == 200, reply.text
             first["id"] = reply.json()["id"]
@@ -677,7 +653,7 @@ async def test_webhook_configuration_requires_confirmation_and_reloads_both_mail
             first_targets = runtime.gateway.upstreams["gmail-a"].extra_env["AGW_MAIL_EVENTS_TARGETS"]
             assert runtime.gateway.upstreams["gmail-a"].extra_env.keys() == {"AGW_MAIL_EVENTS_TARGETS", "AGW_MAIL_EVENTS_MAILBOX"}
             reply = await change(http, operation, **{**first, "id": "", "new_id": "backup", "url": second_url,
-                                                       "connections": ["gmail-a"], "take_over": False})
+                                                       "connections": ["gmail-a"]})
             assert reply.status_code == 200, reply.text
             assert len(json.loads(runtime.gateway.upstreams["gmail-a"].extra_env["AGW_MAIL_EVENTS_TARGETS"])) == 2
             assert len(json.loads(runtime.gateway.upstreams["imap-a"].extra_env["AGW_MAIL_EVENTS_TARGETS"])) == 1
@@ -713,7 +689,6 @@ async def test_browser_saves_one_webhook_for_two_mailboxes(tmp_path):
     port = free_port()
     with mail_account(tmp_path / "imap", USER, PASSWORD) as account:
         config = web_config(port, STUB, "https://hooks.example.test/v1/webhooks/old")
-        config["mail_events"] = []
         config["connections"].append(mail_connection("imap-a", "person_a", account, "imap-password", "i"))
         path = await prepare(tmp_path / "gateway", config, secrets={**BASE_SECRETS, **SECRETS, "imap-password": PASSWORD})
         async with web_gateway(tmp_path, path=path, port=port):
@@ -732,6 +707,7 @@ async def test_browser_saves_one_webhook_for_two_mailboxes(tmp_path):
                     await page.get_by_role("link", name="Settings", exact=True).click()
                     await page.get_by_role("button", name="Add OpenBot webhook").click()
                     dialog = page.get_by_role("dialog", name="Add OpenBot webhook")
+                    await playwright.expect(dialog.get_by_text("Replace the host notification", exact=False)).to_have_count(0)
                     await dialog.get_by_label("Name", exact=True).fill("inbox-workflow")
                     await dialog.get_by_label("Webhook URL").fill("https://signal.openbot.run/v1/webhooks/test")
                     await dialog.get_by_label("Signing key").fill("browser-test-signing-key")
@@ -756,28 +732,12 @@ async def test_browser_saves_one_webhook_for_two_mailboxes(tmp_path):
                     await browser.close()
 
 
-async def test_a_connection_with_events_is_renamed_only_after_gateway_yaml(tmp_path, monkeypatch):
-    async def idle(self):  # no connector is started (no network)
-        await anyio.sleep_forever()
-
-    monkeypatch.setattr(Upstream, "run", idle)
-    port = free_port()
-    path = await prepare(tmp_path / "gateway", web_config(port, STUB, "https://hooks.example.test/v1/webhooks/x"),
-                         secrets={**BASE_SECRETS, **SECRETS})
-    async with web_gateway(tmp_path / "gateway", path=path, port=port) as (gw, http, origin, path):
-        await setup(http, origin, path)
-        refused = await change(http, "connections/rename", id="gmail-a", name="gmail-b")
-        # Renaming here would leave gateway.yaml naming a connection that no longer exists: events would stop.
-        assert refused.status_code == 409 and refused.json()["error"] == "mail_events_rename_first"
-        assert gw.app.state.runtime.gateway.upstreams["gmail-a"].extra_env["AGW_MAIL_EVENTS_MAILBOX"] == "gmail-a"
-
-
 async def rename_stopped_mail_connection(path, old, new):
     config = yaml.safe_load(path.read_text())
     for row in config["connections"]:
         if row["id"] == old:
             row["id"] = new
-    for row in config["policy"] + config["mail_events"]:
+    for row in config["policy"]:
         if row["connection"] == old:
             row["connection"] = new
     updated = path.with_name("updated.yaml")
@@ -786,7 +746,7 @@ async def rename_stopped_mail_connection(path, old, new):
                "connection", old, new, "--updated-config", str(updated)]
     report = json.loads((await anyio.run_process(command)).stdout)
     assert report["state_directories"] == 1
-    assert {"connections", "mail_events"} <= set(report["host_fields"])
+    assert "connections" in report["host_fields"]
     await anyio.run_process([*command, "--write"])
 
 
@@ -796,18 +756,19 @@ async def test_stopped_gmail_rename_keeps_pending_notifications_and_cursor(tmp_p
     port = free_port()
     raw_config = web_config(port, google, receiver.url)
     path = await prepare(tmp_path / "gateway", raw_config, secrets={**BASE_SECRETS, **SECRETS})
+    seed_webhook(path, receiver.url, ["gmail-a"])
     connectors = load_config(path).audit.path.parent / "connectors"
     (connectors / "gmail-a").mkdir(parents=True)
     pending = {"id": "pending0delivery", "at": "2026-11-23T20:00:00Z", "data": {"mailbox": "gmail-a", "message_ids": ["18c0e9"]}}
-    old = {"account": "mailbox@example.test", "cursor": {"history_id": "1000"}, "checked_at": time.time() - 60, "outbox": [pending]}
-    (connectors / "gmail-a" / "mail-events.json").write_text(json.dumps(old))
-    new = connectors / "gmail-b" / "mail-events.json"
+    old = {"account": "mailbox@example.test", "cursor": {"history_id": "1000"}, "checked_at": time.time() - 60, "queues": {"primary": [pending]}}
+    (connectors / "gmail-a" / "mail-events-web.json").write_text(json.dumps(old))
+    new = connectors / "gmail-b" / "mail-events-web.json"
     await rename_stopped_mail_connection(path, "gmail-a", "gmail-b")
     assert not (connectors / "gmail-a").exists()
     moved = json.loads(new.read_text())
     assert moved["cursor"] == old["cursor"]
-    assert moved["outbox"][0]["id"] == pending["id"]
-    assert moved["outbox"][0]["data"]["mailbox"] == "gmail-b"
+    assert moved["queues"]["primary"][0]["id"] == pending["id"]
+    assert moved["queues"]["primary"][0]["data"]["mailbox"] == "gmail-b"
     google.add_message(refresh, "18c0ea", raw("arrives before restarting"))
     async with web_gateway(tmp_path / "gateway", path=path, port=port):
         with anyio.fail_after(20):
@@ -818,7 +779,7 @@ async def test_stopped_gmail_rename_keeps_pending_notifications_and_cursor(tmp_p
         {"mailbox": "gmail-b", "message_ids": ["18c0ea"]},
     ]
     assert json.loads(new.read_text())["cursor"] == {"history_id": "1001"}
-    assert json.loads(new.read_text())["outbox"] == []
+    assert json.loads(new.read_text())["queues"]["primary"] == []
 
 
 def test_another_mailbox_under_the_same_connection_starts_from_now(tmp_path, google, receiver):
@@ -829,7 +790,7 @@ def test_another_mailbox_under_the_same_connection_starts_from_now(tmp_path, goo
     receiver.statuses = [503]
     clock.later()
     events.run_once()
-    assert saved(tmp_path)["outbox"][0]["data"]["message_ids"] == ["18c0f1"]
+    assert saved(tmp_path)["queues"]["primary"][0]["data"]["message_ids"] == ["18c0f1"]
 
     # The connection is saved with another account's credential (web administration): a new connector process.
     google.add_account("1//refresh-token-b", CLIENT_ID, CLIENT_SECRET)
@@ -840,7 +801,7 @@ def test_another_mailbox_under_the_same_connection_starts_from_now(tmp_path, goo
     # A's pending event is not sent for B, and B is not asked from A's cursor (1001): B starts from now.
     assert len(receiver.attempts) == 1
     assert saved(tmp_path) | {"checked_at": None} == {"account": "mailbox1@example.test", "cursor": {"history_id": "1002"},
-                                                      "checked_at": None, "outbox": []}
+                                                      "checked_at": None, "queues": {"primary": []}}
     google.add_message("1//refresh-token-b", "18c0f4", raw("new in mailbox B"))
     clock.later()
     switched.run_once()
@@ -860,18 +821,18 @@ async def test_stopped_imap_rename_keeps_the_cursor(tmp_path, receiver):
             "secret_env": {"IMAP_PASSWORD": "mail_a"}, "timeout_seconds": 20,
             "tools": [{"upstream": "list_mailboxes", "name": "a_mail_list_mailboxes"}],
         })
-        raw_config["mail_events"] = [{"connection": "icloud-a", "url": receiver.url, "type": "person.mail.new", "secret": "signing"}]
         path = await prepare(tmp_path / "gw", raw_config, secrets={**BASE_SECRETS, "mail_a": PASSWORD, "signing": SIGNING_SECRET})
         baseline = append(account, "before rename")
         with IMAPClient("127.0.0.1", account.plain_port, ssl=False) as client:
             client.login(USER, PASSWORD)
             validity = int(client.select_folder("INBOX", readonly=True)[b"UIDVALIDITY"])
+        seed_webhook(path, receiver.url, ["icloud-a"])
         connectors = load_config(path).audit.path.parent / "connectors"
         (connectors / "icloud-a").mkdir(parents=True)
         old = {"account": f"{USER}@localhost:{account.front.port}", "cursor": {"uidvalidity": validity, "last_uid": baseline},
-               "checked_at": time.time() - 60, "outbox": []}
-        (connectors / "icloud-a" / "mail-events.json").write_text(json.dumps(old))
-        new = connectors / "icloud-b" / "mail-events.json"
+               "checked_at": time.time() - 60, "queues": {"primary": []}}
+        (connectors / "icloud-a" / "mail-events-web.json").write_text(json.dumps(old))
+        new = connectors / "icloud-b" / "mail-events-web.json"
         await rename_stopped_mail_connection(path, "icloud-a", "icloud-b")
         assert json.loads(new.read_text()) == old
         assert not (connectors / "icloud-a").exists()
@@ -881,7 +842,7 @@ async def test_stopped_imap_rename_keeps_the_cursor(tmp_path, receiver):
                 while not receiver.events:
                     await anyio.sleep(0.1)
         assert json.loads(new.read_text())["cursor"] == {"uidvalidity": validity, "last_uid": uid}
-        assert json.loads(new.read_text())["outbox"] == []
+        assert json.loads(new.read_text())["queues"]["primary"] == []
         assert receiver.events[0]["data"]["mailbox"] == "icloud-b"
 
 
@@ -896,14 +857,14 @@ def test_another_imap_mailbox_under_the_same_connection_starts_from_now(tmp_path
         receiver.statuses = [503]
         clock.later()
         events.run_once()
-        assert len(saved(tmp_path)["outbox"]) == 1
+        assert len(saved(tmp_path)["queues"]["primary"]) == 1
 
         # The connection is saved with the other mailbox's port (web administration): a new connector process.
         monkeypatch.setenv("SSL_CERT_FILE", str(b.cert))  # each fake server has its own self-signed certificate
         switched = imap_events(tmp_path, b, receiver, clock)
         switched.run_once()
         assert len(receiver.attempts) == 1  # A's pending event is not sent for B
-        assert saved(tmp_path)["account"] == f"{USER}@localhost:{b.front.port}" and saved(tmp_path)["outbox"] == []
+        assert saved(tmp_path)["account"] == f"{USER}@localhost:{b.front.port}" and saved(tmp_path)["queues"]["primary"] == []
         uid = append(b, "new in mailbox B")  # A's cursor is already past this UID number: it would skip it
         clock.later()
         switched.run_once()

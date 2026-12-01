@@ -213,17 +213,11 @@ class Gateway:
         self.upstreams: dict[str, Upstream | ConfigConnection] = {}
         self.routes: dict[str, ToolRoute] = {}
 
-        events = {e.connection: e for e in cfg.mail_events}
-        # Entries without a bundled Gmail or IMAP connection, reported by `agw check`. Not logged here: with
-        # web administration the first Gateway is built from the host file, before the managed connections exist.
-        self.unused_mail_events = sorted(set(events) - {c.id for c in cfg.connections if bundled_kind(c) in MAIL_EVENT_KINDS})
         for conn in cfg.connections:
             own = {name: secrets[name] for name in conn.secret_names()}
             # Bundled mail connectors keep their state here: sent-mail copies, the new-mail cursor and outbox.
             state_dir = connector_state_dir(cfg, conn.id) if bundled_kind(conn) in ("imap", "gmail") else None
-            event = events.get(conn.id) if bundled_kind(conn) in MAIL_EVENT_KINDS else None
-            extra = {"AGW_MAIL_EVENTS_URL": event.url, "AGW_MAIL_EVENTS_TYPE": event.type,
-                     "AGW_MAIL_EVENTS_SECRET": secrets[event.secret], "AGW_MAIL_EVENTS_MAILBOX": conn.id} if event else None
+            extra = None
             if conn.id in web_mail_targets and bundled_kind(conn) in MAIL_EVENT_KINDS:
                 targets = web_mail_targets[conn.id]
                 extra = {"AGW_MAIL_EVENTS_TARGETS": json.dumps(targets, sort_keys=True),

@@ -205,43 +205,8 @@ Google 的控制台界面经常改版，下面按要做的事写，不按菜单�
 **在管理页连接 OpenBot。** 在 OpenBot 准备好接收地址和签名密钥，然后在网关管理页选择「设置 → 新邮件通知 → 添加 OpenBot webhook」。
 填写地址、签名密钥和事件类型，勾选要订阅的邮箱，用管理员 Passkey 确认保存。每个 webhook 可以勾选多个邮箱，每个邮箱也可以订阅多个 webhook。
 修改密钥时保留同一个地址。更换地址必须录入该地址的签名密钥。取消勾选会取消该邮箱发往这个 webhook 的待发通知。
-如果所选邮箱已有主机配置，明确确认由网页接管后，网关才会切换到网页配置。旧版网关回滚后会使用原有主机配置。
-
-**通过主机配置连接接收方。** 没有管理页时，或要配置其他接收方时，使用以下步骤。每个邮箱连接配置一个接收地址。
-
-1. 在接收方（例如 OpenBot 的 webhook 任务）建好接收地址，得到 URL 和签名密钥。**先让接收方准备好再开监听**：
-   OpenBot 会把停用的任务收到的事件记为已忽略，之后用同一个 delivery ID 重发也不会再触发。
-2. 把签名密钥存进 secret store，从提示符输入，不经过命令行参数：
-
-   ```sh
-   docker compose run --rm admin secret set mail_events_signing
-   ```
-
-3. 在 `data/config/gateway.yaml` 顶层加（`connection` 填连接 ID；网页管理的连接同样写在这里）：
-
-   ```yaml
-   mail_events:
-     - connection: person_a_gmail
-       url: https://<接收方给的 webhook URL>
-       type: person_a.mail.new        # 接收方要求的事件类型
-       secret: mail_events_signing    # 上一步的 secret 名
-     - connection: person_a_icloud_mail
-       url: https://<接收方给的 webhook URL>
-       type: person_a.mail.new
-       secret: mail_events_signing
-   ```
-
-4. `docker compose run --rm admin check`：输出里每条应有 `new-mail events: <连接> -> <主机> (type ...)`；
-   ID 写错或不是 Gmail / IMAP 连接时报 problem。然后 `docker compose restart gateway`：配置只在进程启动时读取，
-   网关已在运行时 `docker compose up -d` 不会重启它（只有第一次启动用 `up -d`）。
-5. 核对：几秒内 `state/audit/connectors/<连接>/mail-events.json` 出现，里面有 `cursor`。之后来一封新邮件，
-   30 秒内接收方应收到请求，文件里的 `outbox` 回到空列表；`outbox` 一直不空说明接收方拒绝或不可达
-   （密钥不对是 401，更正后 `docker compose restart gateway`）。
-
-URL 只接受 https。请求从 Gateway 容器出站，主机需要能访问该地址。删掉 `mail_events` 里的条目并 `docker compose restart gateway`
-即停止；状态文件留着无害，在网页删除连接时随连接目录一起删除。停用一段时间后重新启用，会补报停用期间到达的邮件
-（Gmail 历史已过期、或 IMAP 邮箱被重新编号时，期间被移回收件箱的旧邮件不补报，见 design.md 7.8）；
-不需要补报时，重启前先删掉该连接的 `mail-events.json`，监听会从当前位置重新开始。
+通知目标、签名密钥和邮箱绑定保存在网页管理的加密状态里。主机 YAML 不再接受 `mail_events`。
+游标和待发队列保存在连接状态目录的 `mail-events-web.json`，每个绑定单独重试。
 
 **给开着通知或已有邮件状态的连接改名**：安排停机维护，同步接收方使用的连接名称。用当前网关版本先预检，去掉
 `--write` 只列出命中的宿主配置和状态目录数。按预检准备同目录下的新 YAML，仅修改命中旧名的字段。
@@ -255,7 +220,7 @@ docker compose run --rm admin admin -c /config/gateway.yaml rename connection OL
 命中宿主 YAML 才需要 `--updated-config`。维护命令移动该连接的状态目录，保留游标、待发事件 ID 和已发送邮件副本，
 并把待发事件的邮箱名称改成新 ID。恢复运行前同步使用旧名的工作流。命令异常退出时保持停写，恢复原 YAML、状态及工作流后再启动。
 换成另一个邮箱时从换账号时开始，旧邮箱的未发通知作废。
-删除连接即停止它的通知，同时删掉 `mail_events` 里的条目。
+删除连接即停止它的通知，并移除网页上的邮箱绑定。
 
 ### 5.5 收尾
 

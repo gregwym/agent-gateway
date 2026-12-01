@@ -12,7 +12,6 @@ import ipaddress
 import os
 import re
 import time
-import unicodedata
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -134,27 +133,13 @@ class ClientCfg(_Model):
         return self.principal or self.household or ""
 
 
-def validate_name(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if (not isinstance(value, str) or not 1 <= len(value.strip()) <= 80 or
-            any(unicodedata.category(c) in ("Cc", "Cs") or unicodedata.bidirectional(c) in
-                ("LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI") for c in value)):
-        raise ValueError("name must contain 1 to 80 characters without control characters")
-    return value.strip()
-
-
 class HouseholdCfg(_Model):
     id: str = Field(pattern=NAME)
-    name: str | None = None  # Only read on legacy inputs.
-    _name = field_validator("name", mode="before")(validate_name)
 
 
 class MemberCfg(_Model):
     id: str = Field(pattern=NAME)
-    name: str | None = None  # Only read on legacy inputs.
     household: str
-    _name = field_validator("name", mode="before")(validate_name)
 
 
 class AdminCfg(_Model):
@@ -164,28 +149,6 @@ class AdminCfg(_Model):
     state: Path
     plugins_dir: Path | None = None
     session_seconds: int = Field(1800, ge=60, le=3600)
-
-
-class MailEventsCfg(_Model):
-    """Tell a webhook about new mail in one bundled Gmail or IMAP connection's INBOX.
-
-    A host setting: it also applies to connections managed in the web administration, whose
-    form has no field for it. The request carries the connection id and message ids only (docs/design.md 7.8).
-    """
-
-    connection: str = Field(pattern=NAME)
-    url: str
-    type: str = Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]*$")  # the event type the receiver expects
-    secret: str = Field(min_length=1)  # name of the signing secret in the secret store
-
-    @model_validator(mode="after")
-    def _url(self) -> MailEventsCfg:
-        where = f"mail_events {self.connection}"
-        _check_url(where, self.url, allow_plain_http=True)
-        parts = urlsplit(self.url)
-        if parts.scheme != "https" and not _is_loopback(parts.hostname or ""):
-            raise ValueError(f"{where}: url must be https")  # plain http only to this host, for tests
-        return self
 
 
 class ToolCfg(_Model):
@@ -273,9 +236,8 @@ class ConnectionCfg(_Model):
     command: list[str] = []
     env: dict[str, str] = {}
     secret_env: dict[str, str] = {}  # ENV_VAR -> secret name
-    # A sidecar's Unix socket: `command` runs in that container (sidecar.py). Left out of
-    # saved state when unset, so a release without sidecars can still read that state.
-    socket: str | None = Field(None, exclude_if=lambda value: value is None)
+    # A sidecar's Unix socket: `command` runs in that container (sidecar.py).
+    socket: str | None = None
 
     # http
     url: str | None = None
@@ -288,20 +250,6 @@ class ConnectionCfg(_Model):
     max_concurrency: int = Field(4, ge=1, le=64)
     verify_interval_seconds: float = Field(300, gt=0)
     tools: list[ToolCfg]
-
-    @model_validator(mode="before")
-    @classmethod
-    def _upgrade_web_rules(cls, raw):
-        if isinstance(raw, dict) and "web_post_reads" in raw:
-            raw = dict(raw)
-            if "web_operation_rules" in raw:
-                raise ValueError("Use one website operation rules field")
-            previous = raw.pop("web_post_reads")
-            if not isinstance(previous, list) or any(not isinstance(rule, dict) or set(rule) != {"origin", "path"}
-                                                     for rule in previous):
-                raise ValueError("Invalid POST read rules")
-            raw["web_operation_rules"] = [{**rule, "method": "POST", "access": "read"} for rule in previous]
-        return raw
 
     @field_validator("mailbox_email", "mailbox_aliases")
     @classmethod
@@ -398,7 +346,6 @@ class Config(_Model):
     clients: list[ClientCfg]
     connections: list[ConnectionCfg]
     policy: list[RuleCfg] = []
-    mail_events: list[MailEventsCfg] = []
 
     @model_validator(mode="before")
     @classmethod
@@ -437,10 +384,6 @@ class Config(_Model):
         for name in self.shared:
             if name not in known:
                 raise ValueError(f"shared: unknown principal {name!r}")
-        _unique("mail_events connection", [e.connection for e in self.mail_events])
-        if self.mail_events and self.secrets is None:
-            raise ValueError("mail_events needs a `secrets:` store for the signing secret")
-
         _unique("client id", [c.id for c in self.clients])
         _unique("client token", [c.token_sha256 for c in self.clients], show=False)
         for client in self.clients:
@@ -520,8 +463,8 @@ class Config(_Model):
         return (approver,)
 
     def secret_names(self) -> set[str]:
-        """Every secret this configuration needs: connection credentials and webhook signing keys."""
-        return {name for conn in self.connections for name in conn.secret_names()} | {e.secret for e in self.mail_events}
+        """Every connection credential this host configuration needs."""
+        return {name for conn in self.connections for name in conn.secret_names()}
 
     def household_of(self, owner: str) -> str | None:
         if any(h.id == owner for h in self.households):

@@ -21,7 +21,6 @@ KINDS = {"oauth_client", "http_mcp"}
 GRANT_EFFECT = {"read": "allow", "write": "approval_required", "write_direct": "allow"}
 SETTING_KEYS = ("url", "auth", "service", "scope", "oauth_client", "header")
 INTAKE_TTL = 900
-OAUTH_INTAKE_PREFIX = "oauth-intake-"
 
 
 def oauth_draft(args):
@@ -72,6 +71,10 @@ class Provisioning:
         path = cfg.admin.state
         self.file = EncryptedFileStore(path.with_name(path.name + ".proposals"), cfg.secrets.key_file)
         self.prepared = EncryptedFileStore(path.with_name(path.name + ".prepared"), cfg.secrets.key_file)
+        # One release only: discard credentials staged in the retired split intake.
+        for key in self.prepared.names():
+            if key.startswith("oauth-intake-"):
+                self.prepared.delete(key)
         self.intake = EncryptedFileStore(path.with_name(path.name + ".staged"), cfg.secrets.key_file)
 
     @staticmethod
@@ -311,12 +314,7 @@ class Provisioning:
         return args["kind"] == "oauth_client" or args.get("auth") in ("bearer", "header")
 
     def intake_location(self, row):
-        identifier = row["id"]
-        # Older gateways sweep every entry in the legacy intake file. They only
-        # read their own proposal key in the prepared file.
-        if row.get("oauth_draft"):
-            return self.prepared, OAUTH_INTAKE_PREFIX + identifier
-        return self.intake, identifier
+        return self.intake, row["id"]
 
     @staticmethod
     def active_intake(store, key):
@@ -394,7 +392,6 @@ class Provisioning:
 
     def prune_intake(self):
         entries = [(self.intake, key) for key in self.intake.names()]
-        entries += [(self.prepared, key) for key in self.prepared.names() if key.startswith(OAUTH_INTAKE_PREFIX)]
         if not entries:
             return
         pending = {self.intake_location(row) for row in self.rows() if self.status(row) == "pending"}
