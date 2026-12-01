@@ -74,7 +74,7 @@ async def test_member_id_and_imap_preview_feedback_in_the_open_dialog(tmp_path, 
             await rename.get_by_role('button', name=t('Save name', '保存名称'), exact=True).click()
             await playwright.expect(page.get_by_role('heading', name=new, exact=True)).to_be_visible()
         pending = (await rpc(origin, TOKEN_A, 'tools/call', {'name': 'gateway_call_tool', 'arguments': {
-            'tool': 'notes_add_note', 'connection': 'notes-a', 'idempotency_key': 'name-ui-test',
+            'tool': 'service_notes_add_note', 'connection': 'notes-a', 'idempotency_key': 'name-ui-test',
             'arguments': {'folder': 'inbox', 'text': 'name UI test'},
         }})).json()
         request_id = request_id_in(pending['result']['content'][0]['text'])

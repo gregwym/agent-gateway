@@ -125,7 +125,6 @@ def test_read_to_write_and_removed_capabilities_cannot_inherit_grants(tmp_path, 
     ('agent_gateway.connectors.imap_mail', 'imap', {}),
     ('agent_gateway.connectors.gmail', 'gmail', {}),
     ('agent_gateway.connectors.caldav_calendar', 'caldav', {'CALDAV_TIMEZONE': 'America/Los_Angeles'}),
-    ('agent_gateway.demo_connector', 'demo', {}),
 ])
 def test_all_bundled_factories_produce_local_definitions(tmp_path, module, kind, env):
     gateway = old_gateway(tmp_path)

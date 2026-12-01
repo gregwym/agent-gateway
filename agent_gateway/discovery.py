@@ -86,7 +86,7 @@ def broker_tool(approval_ttl_max_seconds: int) -> types.Tool:
 
 def shared_name(route):
     kind = kind_of(route.conn)
-    namespace = {"imap": "mail", "caldav": "calendar", "gmail": "gmail", "demo": "notes", "reminders": "reminders", "web": "web", "gateway_config": "gateway_config"}.get(kind)
+    namespace = {"imap": "mail", "caldav": "calendar", "gmail": "gmail", "web": "web", "gateway_config": "gateway_config"}.get(kind)
     raw = f"{namespace or 'service_' + route.conn.service}_{route.tool.upstream}"
     cleaned = re.sub(r"[^a-zA-Z0-9_]", "_", raw)
     if cleaned != raw or len(cleaned) > 64:

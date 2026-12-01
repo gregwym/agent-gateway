@@ -14,7 +14,7 @@ from test_passkey import defer_dispatch
 pytestmark = pytest.mark.anyio
 BROKER = "gateway_call_tool"
 MAX_ENV = "AGW_APPROVAL_TTL_MAX_SECONDS"
-WRITE = {"tool": "notes_add_note", "connection": "notes-a",
+WRITE = {"tool": "service_notes_add_note", "connection": "notes-a",
          "arguments": {"folder": "family", "text": "one intended note"}}
 
 

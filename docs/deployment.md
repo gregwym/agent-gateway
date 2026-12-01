@@ -38,7 +38,7 @@ Docker 容器不是这里的安全边界。Compose 文件里的非 root、只读
 git clone https://github.com/gregwym/agent-gateway && cd agent-gateway/deploy
 
 mkdir -p data/config data/secrets data/key data/state
-cp gateway.example.yaml data/config/gateway.yaml              # demo；真实账号用 gateway.household.example.yaml，见第 5 节
+cp gateway.web.example.yaml data/config/gateway.yaml          # 网页首次设置；主机账号示例见第 5 节
 sudo chown -R 10001:10001 data && sudo chmod -R go-rwx data   # Linux 主机；macOS 上的 Colima / Docker Desktop 不需要 chown
 
 # 使用 CI 发布的镜像（见下文），不在本机构建
@@ -271,7 +271,7 @@ docker compose up -d
 ## 6. 审批
 
 自带邮件连接已经支持写入。读取和写入都可以配置为无需审批或每次审批；本节适用于所有 `approval_required` 工具。
-可先用 demo 配置（[gateway.example.yaml](../deploy/gateway.example.yaml) 里的 `a_notes_add`）验证，不操作真实账号。
+模拟审批流程由 `tests/fixtures/demo_connector.py` 覆盖，不操作真实账号。
 产品范围与接入状态见 [requirements.md](requirements.md)。
 
 **启用**：配置里加
@@ -327,39 +327,6 @@ Google Drive、Docs、Sheets 连接即使在网关侧无需审批，Google 要�
 没有 `approvals:` 一节，或者没有符合当前审批人设置的已登记 Passkey 时，`approval_required` 的调用不会执行。
 待处理请求的参数明文存在 `approvals.sqlite` 里，请求结束（执行、拒绝、撤销、过期）时清除。
 
-## 7. 提醒事项
-
-**实验性，未在真实数据上验证。** 背景和限制见 [design.md](design.md) 7.6，要点三条：
-
-- 提醒事项只能在登录了那个 Apple ID 的 Mac 上、在那个人自己的 macOS 登录会话里读到。所以要在**那个人的 Mac** 上
-  跑第二个很小的 `agw`（下面叫 helper），主 Gateway 把它当作一个 HTTP 上游。那台 Mac 关机或睡眠时提醒事项不可用。
-- macOS 的授权是「完全访问」，没有只读档，而且记在启动它的应用名下（从「终端」启动，就是「终端」获得授权，
-  以后从「终端」里跑的任何程序都能读写提醒事项）。
-- helper 不要放在 Agent 运行的那台机器上：以同一个 macOS 用户运行的 Agent 可以绕过 Gateway 直接读写提醒事项。
-
-在那个人的 Mac 上，由本人操作：
-
-```sh
-git clone https://github.com/gregwym/agent-gateway && cd agent-gateway
-python3 -m venv .venv && . .venv/bin/activate && pip install '.[macos]'
-
-mkdir -p run/reminders && cp deploy/reminders-helper.example.yaml run/reminders/gateway.yaml
-export AGW_CONFIG=run/reminders/gateway.yaml
-
-python -m agent_gateway.connectors.reminders_eventkit --request-access   # macOS 弹窗，选允许
-agw token                 # 哈希填进 run/reminders/gateway.yaml；Token 本身存进主 Gateway（见下）
-agw lock --write && agw check
-agw serve --host <这台 Mac 的 Tailscale IP>
-```
-
-在主 Gateway 上：`secret set reminders_helper_token_a`（值是上面那个 Token），取消
-`gateway.household.example.yaml` 里 `reminders-a` 的 connection 和 policy 两段注释，`lock --write`、`check`、重启。
-Tailscale ACL 只放行主 Gateway 主机到这台 Mac 的 `tcp:8090`。
-
-模拟验证覆盖工具发现、两个 helper 串联主网关、列表、详情、完成状态和账号隔离。
-系统授权弹窗、真实提醒事项读取和 launchd 运行权限需要在目标环境验证。
-上例使用终端前台运行；配置 LaunchAgent 前应验证相同用户会话下的访问权限。
-
 ## 8. 验收
 
 ### 8.1 模拟验收（不需要真实账号）
@@ -373,13 +340,12 @@ python scripts/acceptance.py --docker
 ```
 
 所有数据都是一次性的测试数据。邮件对接本地 pymap（TLS），日历对接 Radicale，Gmail 对接仿 Google 的
-OAuth/API 服务；Reminders 用 EventKit 替身经过两层真实网关。审批页面在真实 Chromium 中通过虚拟认证器
+OAuth/API 服务。审批页面在真实 Chromium 中通过虚拟认证器
 完成注册、批准、拒绝、撤回及一次性执行。容器测试使用独立临时卷，验证权限隔离、重启后的审批状态和故障恢复，
 结束时删除测试容器与卷，不操作现有部署。
 
 `run/acceptance/report.json` 记录源码指纹、各项退出码和测试统计；同目录保存 JUnit、日志及浏览器截图。
-没有 Docker 时去掉 `--docker`，报告会明确该次不包含容器验收。Linux 缺少原生 EventKit 时，原生权限守卫测试会跳过，
-跨平台的 EventKit 替身端到端测试仍会执行。
+没有 Docker 时去掉 `--docker`，报告会明确该次不包含容器验收。
 
 ### 8.2 真实服务的可选验收
 
@@ -433,7 +399,6 @@ call "$A" gateway_call_tool '{"idempotency_key":"af1bcf8c-22af-4721-bf2e-90dcd82
 | 2 | 完整正文及附件 | 找一封很长的邮件，`a_mail_get` 返回的 `body_chars` 是正文总长度，`truncated` 为 `true` 时用 `{"uid":…,"offset":20000}` 取后续部分；找一封带 PDF 和图片附件的，`call $A a_mail_attachment '{"uid":…,"index":0}'` | 分段拼起来是完整正文；附件大小和原件一致（默认上限 5 MB） |
 | 2b | 中转地址 | `call $A a_mail_search '{"to":"<你的某个隐藏邮件地址>"}'` | 搜得到，`Delivered-To` / `To` 显示中转地址 |
 | 3 | 指定账号的日历 | `call $A a_calendar_list '{}'`；`call $A a_calendar_events '{"start":"2026-11-16","end":"2026-11-23"}'`；对一个重复日程用 `a_calendar_event`（`calendar`、`uid`、`start` 都取自上一步）；`call $A a_calendar_conflicts '{"start":"2026-11-18T09:00","end":"2026-11-18T10:00"}'` | 和「日历」App 一致：全天日程、重复日程的每一次、别人邀请的日程、时区。iCloud 的每次日历调用可能要几秒 |
-| 3b | 提醒事项 | 按第 7 节搭好后 `call $A a_reminders_lists '{}'`、`call $A a_reminders_list '{}'` | 实验性；任何不一致都请记下来 |
 | 4 | 账号隔离 | 用 B、H 分别调用 `gateway_search_connections`；尝试通过 `gateway_call_tool` 选择未授权连接；尝试传入固定参数 | 搜索仅返回已授权连接；越权调用得到和「工具不存在」一样的回答；固定参数不能被覆盖 |
 | 5 | 没有全量索引 | 用一段时间后看 `data/state/` | 仅有审计和管理/审批所需状态（如 `admin.enc`、`approvals.sqlite`），没有邮箱或订单索引；审计行里没有邮件内容和参数值 |
 | 6a | 授权失效 | 在 Apple 账号页吊销邮件的 App 专用密码，再 `call $A a_mail_search '{}'` | 回答 `The mail server rejected this account's credentials…`，不是崩溃，也不泄露密码；`secret set` 新密码并重启后恢复 |
@@ -443,7 +408,7 @@ call "$A" gateway_call_tool '{"idempotency_key":"af1bcf8c-22af-4721-bf2e-90dcd82
 
 **Phase 3**
 
-用 demo 配置或在你的配置里临时加一个 `approval_required` 的工具，并按第 4、6 节启用 HTTPS 和 `approvals:`。
+在你的配置里临时加一个 `approval_required` 的工具，并按第 4、6 节启用 HTTPS 和 `approvals:`。
 
 | # | 怎么验 | 预期 |
 |---|---|---|
@@ -482,7 +447,7 @@ admin:
 
 1. 打开设置链接，填写管理员名称，用 Touch ID、设备密码或安全密钥创建 Passkey。
 2. 在「群组成员」添加个人，选择所属群组；使用网页生成的 15 分钟邀请链接注册审批 Passkey。
-3. 在「连接器」添加模拟笔记、IMAP、CalDAV、Gmail、HTTPS Reminders helper 或远程 MCP，审阅工具定义后应用。
+3. 在「连接器」添加 IMAP、CalDAV、Gmail、Stdio MCP 或远程 MCP，审阅工具定义后应用。
 4. 点「验证连接」执行一次真正的只读请求。只启动了工具进程不表示上游账号凭据有效。
 5. 在「Agent 接入」创建独立 Token，选择所属群组，复制一次显示的值及 MCP 地址到客户端。新 Agent 默认没有工具。
 6. 点击该 Agent 的「配置权限」，按连接选择「禁止访问」「只读」或「读写」。
@@ -883,7 +848,7 @@ GraphQL mutation 始终按写入处理；HTTP 读取规则不会改变 GraphQL �
 记录的字段：时间、事件、client、principal、tool、connection、service、account、上游工具名、decision、reason、
 耗时、结果字节数、参数**名**、来源地址、审批请求 id、批准者。
 
-不记录：参数值、结果内容（邮件、日程、提醒事项的任何文字）、Token、凭据、上游错误原文。
+不记录：参数值、结果内容（邮件、日程的任何文字）、Token、凭据、上游错误原文。
 
 `remote` 是 Gateway 进程看到的对端地址。容器部署下它取决于 Docker 网络：从外部网卡进来的连接通常保留源地址，
 经 Docker 本机转发或 `tailscale serve` 的连接会显示成网桥或本机地址。部署后先看一眼实际记录到的值，再决定能不能靠它判断调用来自哪台机器。

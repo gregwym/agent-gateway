@@ -109,7 +109,6 @@ const messages = {
   gmail_authorization_rejected: ['Google rejected the stored authorization. Check the OAuth client and authorize this account again.', 'Google 拒绝了已保存的授权，请核对 OAuth 客户端并重新授权此账号。'],
   gmail_server_unreachable: ['The gateway could not connect to Google. Check DNS, TLS, and outbound HTTPS access.', '网关无法连接 Google，请检查 DNS、TLS 和出站 HTTPS 访问。'],
   gmail_request_rejected: ['Gmail refused the read request or is temporarily unavailable. Check account/API access and retry later.', 'Gmail 拒绝了读取请求或暂不可用，请检查账号及 API 访问并稍后重试。'],
-  reminders_permission_required: ['macOS has not granted Reminders access to the helper. Enable it on the helper Mac.', 'macOS 尚未授予辅助程序提醒事项访问权限，请在运行辅助程序的 Mac 上授权。'],
   already_initialized: ['Setup is already complete. Sign in with the administrator passkey.', '首次设置已完成，请使用管理员通行密钥登录。'],
   not_initialized: ['The administrator has no passkey yet. Open the private setup link first.', '管理员尚未注册通行密钥，请先打开私密设置链接。'],
   expired_ceremony: ['Passkey verification expired. Start it again.', '通行密钥验证已过期，请重新开始。'],
@@ -651,7 +650,7 @@ function overview() {
   const card = el(app, 'section', undefined, 'card');
   el(card, 'h2', tr('Try the complete flow', '走一遍完整流程'));
   const steps = el(card, 'ol', undefined, 'steps');
-  for (const text of [tr('Add or review a connector. Demo notes need no external account.', '添加或检查连接器。模拟笔记无需外部账号。'),
+  for (const text of [tr('Add or review a connector.', '添加或检查连接器。'),
     tr('Run its read-only connection check.', '运行只读连接验证。'), tr('Grant specific tools to your agent.', '为 Agent 授予所需工具的权限。'),
     tr('Create an agent token and connect it to the MCP endpoint above.', '创建 Agent Token，并连接上面的 MCP 地址。')]) el(steps, 'li', text);
 }
@@ -866,7 +865,7 @@ function connections() {
     connectionRowTitle(row, conn, true);
     connectionStatus(el(row, 'td'), conn);
     const actions = el(el(row, 'td'), 'div', undefined, 'actions');
-    if (conn.kind && !['demo', 'gateway_config'].includes(conn.kind)) button(actions, tr('Edit settings', '编辑设置'), () => connectorForm(conn));
+    if (conn.kind && conn.kind !== 'gateway_config') button(actions, tr('Edit settings', '编辑设置'), () => connectorForm(conn));
     button(actions, tr('Details', '详情'), () => connectorDetails(conn.id));
   });
 }
@@ -881,8 +880,6 @@ function connectorDetails(id) {
     if (conn.kind === 'gmail') el(content, 'p', tr('Gmail access: ', 'Gmail 权限：') + gmailAccessLabels()[conn.settings.gmail_access || 'read'], 'muted');
     if (conn.mailbox?.aliases?.length) el(content, 'p', tr('Aliases: ', '邮箱别名：') + conn.mailbox.aliases.join(', '), 'muted');
     connectionStatus(content, conn);
-    if (conn.kind === 'demo') el(content, 'p', tr('Demo notes reset on restart.', '模拟笔记在重启后清空。'), 'muted');
-    if (conn.kind === 'reminders') el(content, 'p', tr('Requires the Reminders helper on the owner’s Mac.', '需要账号所有者的 Mac 运行提醒事项助手。'), 'muted');
     if (conn.oauth) {
       const auth = el(content, 'details');
       el(auth, 'summary', tr('OAuth details', 'OAuth 详情'));
@@ -1537,7 +1534,7 @@ function connectorForm(existing, reauthorize = false, proposal) {
   }
   function needsReview() {
     if (kind.value === 'local') return !existing;
-    return ['remote', 'reminders'].includes(kind.value) && (!existing || settings.url.value.trim() !== existing.settings.url);
+    return kind.value === 'remote' && (!existing || settings.url.value.trim() !== existing.settings.url);
   }
   function needsOAuth() {
     return kind.value === 'remote' && settings.auth.value === 'oauth' && (

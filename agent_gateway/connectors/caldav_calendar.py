@@ -17,8 +17,6 @@ and the library's way around that asks for a URL built from the UID.
 That does not make the credential read-only: CalDAV has no read-only password. An
 iCloud app-specific password can change calendars, and also read and send mail.
 
-Reminders are not here. Apple stopped serving current iCloud Reminders over CalDAV
-(see docs/design.md); `reminders_eventkit` is the other route.
 """
 
 from __future__ import annotations

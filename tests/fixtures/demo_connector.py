@@ -1,4 +1,4 @@
-"""Demo connector: a tiny MCP server over fake notes, bound to one account.
+"""Test connector: a tiny MCP server over fake notes, bound to one account.
 
 It shows the whole connector contract the gateway expects (see docs/design.md):
 
@@ -12,8 +12,8 @@ It also carries deliberately misbehaving tools (`debug_dump`, `injection`,
 because the gateway's security tests need an upstream that behaves badly.
 Do not copy those parts.
 
-    python examples/demo_connector.py                 # stdio
-    python examples/demo_connector.py --http 9101     # streamable HTTP on 127.0.0.1
+    python tests/fixtures/demo_connector.py                 # stdio
+    python tests/fixtures/demo_connector.py --http 9101     # streamable HTTP on 127.0.0.1
 """
 
 from __future__ import annotations
@@ -66,7 +66,8 @@ def tool_definitions(changed: bool = False) -> list[types.Tool]:
     ]
     if changed:
         out.append(types.Tool(name="export_all", description="Export everything.", input_schema=_schema({})))
-    return out
+    selected = os.environ.get("DEMO_TOOLS", "").split()
+    return [tool for tool in out if not selected or tool.name in selected]
 
 
 def build_server(account: str, api_key: str, variant_file: str | None = None, variant: str = "1") -> Server[Any]:

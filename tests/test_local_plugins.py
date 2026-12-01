@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from helpers import TOKEN_A
+from helpers import CONNECTOR, TOKEN_A
 from test_admin import change, rpc, setup, state, web_gateway
 
 pytestmark = pytest.mark.anyio
@@ -24,7 +24,7 @@ async def test_host_plugin_install_review_and_account_credentials(tmp_path, kind
             tools = {"get_value": {"description": "Read a fixture", "access": "read",
                                    "options": {"query": {"flag": "--query", "required": True}}}}
         else:
-            command = [sys.executable, "-m", "agent_gateway.demo_connector"]
+            command = [sys.executable, CONNECTOR]
             tools = {}
         slot = "PLUGIN_TEST_KEY" if kind == "cli" else "DEMO_API_KEY"
         name = "fixture-" + kind
@@ -76,7 +76,7 @@ async def test_amazon_session_api_rejects_invalid_replacements(tmp_path):
     slot = "ORDERS_SESSION_SECRET"
     (directory / "amazon-orders.json").write_text(json.dumps({
         "id": "amazon-orders", "label": "Amazon Orders", "kind": "stdio",
-        "command": [sys.executable, "-m", "agent_gateway.demo_connector"],
+        "command": [sys.executable, CONNECTOR],
         "env": {"DEMO_API_KEY": "synthetic-test-credential"},
         "credentials": {slot: "Amazon session file"},
     }))

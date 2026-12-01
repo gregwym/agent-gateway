@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import anyio
 import pytest
 import yaml
-from helpers import TOKEN_A, TOKEN_B, agent, base_config, prepare, running_gateway, text_of
+from helpers import CONNECTOR, TOKEN_A, TOKEN_B, agent, base_config, prepare, running_gateway, text_of
 from passkey_helpers import approval_config
 from service_helpers import free_port
 from test_admin import change, rpc, setup, state, web_gateway
@@ -62,7 +62,7 @@ async def test_image_sidecar_connector_review_call_and_stop(tmp_path, socket_dir
     # The demo connector, after recording its process and the process that started it.
     record = ("import os, sys; scope = os.environ.get('AGW_SIDECAR_CONNECTION', '-'); "
               "open(sys.argv[1], 'w').write(f'{os.getpid()} {os.getppid()} {scope}'); "
-              "os.execv(sys.executable, [sys.executable, '-m', 'agent_gateway.demo_connector'])")
+              f"os.execv(sys.executable, [sys.executable, {CONNECTOR!r}])")
     image = tmp_path / "image-plugins"
     image.mkdir()
     (image / "notes-sidecar.json").write_text(json.dumps({
@@ -107,7 +107,7 @@ async def test_image_sidecar_connector_review_call_and_stop(tmp_path, socket_dir
 async def test_sidecar_connector_gets_only_its_connection_environment(socket_dir):
     socket = socket_dir / "control.sock"
     conn = ConnectionCfg(id="notes", service="notes", account="person_a", owner="person_a", transport="stdio",
-                         command=[sys.executable, "-m", "agent_gateway.demo_connector"],
+                         command=[sys.executable, CONNECTOR],
                          env={"DEMO_ACCOUNT": "person_a"}, secret_env={"DEMO_API_KEY": "notes_key"},
                          socket=str(socket), tools=[])
     with running_sidecar(socket, HOME="/sidecar-home", SIDECAR_PRIVATE="sidecar-only-value"):
@@ -147,7 +147,7 @@ async def test_stopped_member_rename_moves_only_the_affected_sidecar_state(tmp_p
         async with web_gateway(tmp_path, path=path, port=port) as (_, _, origin, _):
             async with agent(origin + "/mcp", TOKEN_B) as client:
                 result = await client.call_tool("b_whoami", {})
-                assert not result.is_error and "renamed-member" in text_of(result)
+                assert not result.is_error and "account=person_b" in text_of(result)
 
 
 async def test_sidecar_log_leaves_out_a_connector_line_it_cannot_parse(tmp_path, socket_dir):
@@ -155,7 +155,7 @@ async def test_sidecar_log_leaves_out_a_connector_line_it_cannot_parse(tmp_path,
     secret = "sidecar-log-credential"
     # The connector prints its credential on stdout before speaking MCP.
     noisy = ("import os, sys; print('not json', os.environ['DEMO_API_KEY'], flush=True); "
-             "os.execv(sys.executable, [sys.executable, '-m', 'agent_gateway.demo_connector'])")
+             f"os.execv(sys.executable, [sys.executable, {CONNECTOR!r}])")
     conn = ConnectionCfg(id="notes", service="notes", account="person_a", owner="person_a", transport="stdio",
                          command=[sys.executable, "-c", noisy], secret_env={"DEMO_API_KEY": "notes_key"},
                          socket=str(socket), tools=[])

@@ -1,7 +1,6 @@
 # A household of two with real accounts: iCloud Mail, iCloud Calendar and Gmail for
 # each person. Every bundled connector only reads. Replace each UPPER_CASE value.
-# The file format itself is explained in gateway.example.yaml; setup steps for each
-# service are in docs/deployment.md.
+# Setup steps for each service are in docs/deployment.md.
 #
 # Secrets to store first, with `agw secret set NAME`:
 #   icloud_mail_password_a/_b       app-specific passwords, one per person and use
@@ -145,23 +144,6 @@ connections:
       - { upstream: get_message, name: b_gmail_get }
       - { upstream: get_attachment, name: b_gmail_attachment }
 
-  # ---- Reminders (experimental, not verified on real data) --------------------------
-  # Reminders can only be read on a Mac, inside that person's own login session. A second,
-  # native `agw` there serves `agent_gateway.connectors.reminders_eventkit`, and this
-  # gateway reaches it as an HTTP upstream. See docs/deployment.md before enabling it.
-  # - id: reminders-a
-  #   service: reminders
-  #   account: person_a
-  #   owner: person_a
-  #   transport: http
-  #   url: http://PERSON_A_MAC.your-tailnet.ts.net:8090/mcp
-  #   allow_plain_http: true                  # inside the tailnet only
-  #   bearer_secret: reminders_helper_token_a
-  #   tools:
-  #     - { upstream: reminders_lists, name: a_reminders_lists }
-  #     - { upstream: reminders_list, name: a_reminders_list }
-  #     - { upstream: reminders_get, name: a_reminders_get }
-
 policy:
   - principals: [person_a]
     connection: icloud-mail-a
@@ -175,12 +157,6 @@ policy:
     connection: gmail-a
     tools: [a_gmail_search, a_gmail_get, a_gmail_attachment]
     effect: allow
-  # With the commented `reminders-a` connection above:
-  # - principals: [person_a]
-  #   connection: reminders-a
-  #   tools: [a_reminders_lists, a_reminders_list, a_reminders_get]
-  #   effect: allow
-
   - principals: [person_b]
     connection: icloud-mail-b
     tools: [b_mail_mailboxes, b_mail_search, b_mail_get, b_mail_attachment]

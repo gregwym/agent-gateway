@@ -250,8 +250,6 @@ async def test_stopped_administrator_rename_keeps_original_passkey(tmp_path):
     for entry in raw['connections']:
         if entry['owner'] == 'person_a':
             entry['owner'] = 'new-admin'
-        if entry.get('env', {}).get('DEMO_ACCOUNT') == 'person_a':
-            entry['env']['DEMO_ACCOUNT'] = 'new-admin'
     for entry in raw['policy']:
         entry['principals'] = ['new-admin' if name == 'person_a' else name for name in entry['principals']]
     updated = path.with_name('updated.yaml')

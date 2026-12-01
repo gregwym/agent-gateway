@@ -31,7 +31,7 @@ from mcp import MCPError
 from agent_gateway.config import ConfigError, load_config
 from agent_gateway.lock import Lock
 
-sys.path.insert(0, str(ROOT / "examples"))
+sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 from demo_connector import build_server  # noqa: E402
 
 pytestmark = pytest.mark.anyio

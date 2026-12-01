@@ -8,7 +8,7 @@ from passkey_helpers import approval_config, Page
 
 pytestmark = pytest.mark.anyio
 BROKER = "gateway_call_tool"
-WRITE = {"tool": "notes_add_note", "connection": "notes-a",
+WRITE = {"tool": "service_notes_add_note", "connection": "notes-a",
          "arguments": {"folder": "family", "text": "one intended note"}}
 
 
@@ -89,14 +89,14 @@ async def test_a_read_that_fails_is_failed_and_only_a_possible_write_is_unknown(
         async def call(tool, key, **arguments):
             return await client.call_tool(BROKER, {"tool": tool, "connection": "notes-a", "arguments": arguments, "idempotency_key": key})
 
-        assert text_of(await call("notes_add_note", "add", folder="family", text="long " * 1000)) == "added"
-        read = await call("notes_list_notes", "read", folder="family")
+        assert text_of(await call("service_notes_add_note", "add", folder="family", text="long " * 1000)) == "added"
+        read = await call("service_notes_list_notes", "read", folder="family")
         assert read.is_error and "may already have run" not in text_of(read)
         assert "this gateway's limit of 2000 bytes" in text_of(read) and "server.max_result_bytes" in text_of(read)
         status = await client.call_tool(BROKER, {"idempotency_key": "read"})
         assert status.structured_content == {"idempotency_key": "read", "status": "failed", "outcome": "result_too_large"}
 
         # debug_dump has no reviewed read classification, so it may have changed something.
-        unknown = await call("notes_debug_dump", "maybe-write")
+        unknown = await call("service_notes_debug_dump", "maybe-write")
         assert unknown.is_error and unknown.structured_content["status"] == "execution_unknown"
         assert "may already have run" in text_of(unknown)

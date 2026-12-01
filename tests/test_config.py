@@ -222,7 +222,7 @@ def test_token_command_prints_a_token_and_its_hash(capsys):
     assert len(token) > 40 and hash_token(token) in lines
 
 
-@pytest.mark.parametrize("name", ["gateway.example.yaml", "gateway.household.example.yaml"])
+@pytest.mark.parametrize("name", ["gateway.household.example.yaml"])
 def test_the_shipped_examples_are_rejected_as_they_are_and_valid_once_filled_in(tmp_path, name):
     from pathlib import Path
 
@@ -244,13 +244,13 @@ def test_the_shipped_examples_are_rejected_as_they_are_and_valid_once_filled_in(
     assert not reach["person_a"] & {name for name in names if name.startswith("b_")}
 
 
-def test_the_household_example_names_tools_the_connectors_really_have(tmp_path):
+def test_the_household_example_names_tools_the_connectors_really_have():
     """A wrong upstream name in the example would only show up at `agw lock`, on someone's real setup."""
     from pathlib import Path
 
     import yaml
 
-    from agent_gateway.connectors import caldav_calendar, gmail, imap_mail, reminders_eventkit
+    from agent_gateway.connectors import caldav_calendar, gmail, imap_mail
 
     from types import SimpleNamespace
     from zoneinfo import ZoneInfo
@@ -269,21 +269,3 @@ def test_the_household_example_names_tools_the_connectors_really_have(tmp_path):
         for tool in connection["tools"]:
             assert tool["upstream"] in offered[module], tool["name"]
             assert set(tool.get("pin", {})) <= set(offered[module][tool["upstream"]].properties), tool["name"]  # real arguments
-
-    # The Reminders helper is a gateway of its own; what it exposes is what the main gateway's example asks it for.
-    deploy = Path(__file__).resolve().parent.parent / "deploy"
-    target = tmp_path / "gateway.yaml"
-    helper_text = (deploy / "reminders-helper.example.yaml").read_text(encoding="utf-8")
-    target.write_text(helper_text.replace("PASTE_HASH_FROM_agw_token", hash_token("agw_example-token-" + "x" * 32)), encoding="utf-8")
-    helper = load_config(target)
-    (connection,) = helper.connections
-    assert connection.command == ["python", "-m", "agent_gateway.connectors.reminders_eventkit"]
-    assert {tool.upstream for tool in connection.tools} == {t.name for t in reminders_eventkit.build_tools(None)}
-    assert helper.secrets is None
-    assert not connection.secret_env and [client.principal for client in helper.clients] == ["person_a"]
-    lines = (deploy / "gateway.household.example.yaml").read_text(encoding="utf-8").splitlines()
-    block = lines[lines.index("  # - id: reminders-a") :]
-    block = block[: next(i for i, line in enumerate(block) if not line.startswith("  # "))]
-    (main_side,) = yaml.safe_load("\n".join(line.replace("  # ", "", 1) for line in block))
-    assert main_side["transport"] == "http" and main_side["bearer_secret"] == "reminders_helper_token_a"
-    assert {tool["upstream"] for tool in main_side["tools"]} == {tool.name for tool in connection.tools}

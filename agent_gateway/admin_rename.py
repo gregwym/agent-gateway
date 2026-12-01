@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 import re
 
-from .admin_config import CONNECTOR_NAME, kind_of
-from .config import NAME, ConnectionCfg
+from .admin_config import CONNECTOR_NAME
+from .config import NAME
 from .passkey import Refused
 
 
@@ -40,8 +40,6 @@ def identity_references(raw, old, new):
         for field in ("owner", "approver"):
             if row.get(field) == old:
                 row[field] = new
-        if row["env"].get("DEMO_ACCOUNT") == old and kind_of(ConnectionCfg.model_validate(row)) == "demo":
-            row["env"]["DEMO_ACCOUNT"] = new
     for rule in raw["policy"]:
         if old in rule["principals"]:
             rule["principals"] = [new if principal == old else principal for principal in rule["principals"]]

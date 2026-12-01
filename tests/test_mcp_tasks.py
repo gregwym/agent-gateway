@@ -92,7 +92,7 @@ async def test_native_cancel_and_compatibility_use_the_same_saved_requests(tmp_p
         async with httpx2.AsyncClient(base_url=gw.base) as http:
             names = {t["name"] for t in (await rpc(http, "tools/list", caps={}))["result"]["tools"]}
             assert names == {"gateway_search_tools", "gateway_search_connections", BROKER}
-            args = {"tool": "notes_add_note", "connection": "notes-a",
+            args = {"tool": "service_notes_add_note", "connection": "notes-a",
                     "arguments": {"folder": "family", "text": "must not execute"}}
             for ending in ("cancel", "decline"):
                 args["idempotency_key"] = ending
@@ -123,7 +123,7 @@ async def test_native_cancel_and_compatibility_use_the_same_saved_requests(tmp_p
                                       caps=caps))["error"]["code"] == -32602
                 args["arguments"]["text"] += " again"
 
-            background = await call(http, BROKER, {"idempotency_key": "bg-list", "tool": "notes_list_notes", "connection": "notes-a",
+            background = await call(http, BROKER, {"idempotency_key": "bg-list", "tool": "service_notes_list_notes", "connection": "notes-a",
                                                   "arguments": {"folder": "family"}, "background": True}, caps=TASKS)
             assert background["resultType"] == "task"
             result = await completed(http, background["taskId"])
@@ -132,7 +132,7 @@ async def test_native_cancel_and_compatibility_use_the_same_saved_requests(tmp_p
 
 
             # A connector crash can leave the side effect unknown. Preserve its original error and explain the ambiguity.
-            crashed = await call(http, BROKER, {"idempotency_key": "crash", "tool": "notes_crash", "connection": "notes-a",
+            crashed = await call(http, BROKER, {"idempotency_key": "crash", "tool": "service_notes_crash", "connection": "notes-a",
                                                "arguments": {}, "background": True})
             result = await completed(http, crashed["taskId"])
             assert result["status"] == "completed" and result["result"]["isError"]

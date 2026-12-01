@@ -93,9 +93,6 @@ def probe_error(kind, result):
         from .connectors.gmail import _REVOKED, _TOO_BROAD, _UNREACHABLE, _UNAVAILABLE
         known = {_REVOKED: "gmail_authorization_rejected", _TOO_BROAD: "gmail_readonly_required",
                  _UNREACHABLE: "gmail_server_unreachable", _UNAVAILABLE: "gmail_request_rejected"}
-    elif kind == "reminders":
-        from .connectors.reminders_eventkit import _NOT_GRANTED
-        known = {_NOT_GRANTED: "reminders_permission_required", "Reminders did not answer in time.": "connector_timeout"}
     for part in result.content:
         if getattr(part, "type", None) == "text" and part.text in known:
             return known[part.text]

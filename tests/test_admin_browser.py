@@ -8,7 +8,7 @@ import pytest
 
 from agent_gateway import __version__, export_web_session
 from agent_gateway.credentials import EncryptedFileStore
-from helpers import TOKEN_HOUSE
+from helpers import CONNECTOR, TOKEN_HOUSE, install_notes_plugin
 from service_helpers import free_port
 from test_admin import prepare_empty_admin, rpc, web_gateway
 
@@ -53,6 +53,7 @@ async def test_browser_chooses_and_renames_first_administrator(tmp_path):
 
 @pytest.mark.parametrize('locale', ['en-US', 'zh-CN'])
 async def test_browser_setup_members_agents_connector_review_permissions_and_login(tmp_path, locale):
+    install_notes_plugin(tmp_path)
     zh = locale == 'zh-CN'
     def t(en, cn):
         return cn if zh else en
@@ -148,7 +149,8 @@ async def test_browser_setup_members_agents_connector_review_permissions_and_log
                 labels = await service.locator('option').all_inner_texts()
                 assert {t('Remote MCP', '远程 MCP'), t('Website', '网站'), t('Mail (IMAP + SMTP)', '邮箱（IMAP + SMTP）')} <= set(labels)
                 assert not any(' / ' in label or t('远程', 'Remote') in label for label in labels), labels
-                assert await service.locator('option').last.get_attribute('value') == 'demo'
+                kinds = await service.locator('option').evaluate_all('(options) => options.map(option => option.value)')
+                assert 'demo' not in kinds and 'reminders' not in kinds
                 await service.select_option('web')
                 sites = await page.get_by_label(t('Website', '网站'), exact=True).locator('option').all_inner_texts()
                 assert t('Weee! · experimental', 'Weee! · 实验功能') in sites, sites
@@ -164,9 +166,12 @@ async def test_browser_setup_members_agents_connector_review_permissions_and_log
                     await page.get_by_role('button', name='Import session', exact=True).click()
                     await playwright.expect(page.locator('tr[data-connection=browser-weee]')).to_contain_text("Session saved")
                     await page.get_by_role('button', name='Add connector', exact=True).click()
-                await service.select_option('demo')
+                await service.select_option('local')
+                await page.get_by_label(t('Installed connector', '已安装的连接器'), exact=True).select_option('test-notes')
                 await page.get_by_label(t('Connector name','连接器名称'), exact=True).fill('browser-notes')
-                await page.get_by_role('button', name=t('Save connector','保存连接器'), exact=True).click()
+                await page.get_by_role('button', name=t('Preview tools','预览工具'), exact=True).click()
+                await page.get_by_label(t('I reviewed these definitions and permissions.', '我已审阅这些工具定义和权限。')).check()
+                await page.get_by_role('button', name=t('Apply connector','应用连接器'), exact=True).click()
                 connector = page.locator('tr[data-connection=browser-notes]')
                 await playwright.expect(connector).to_be_visible()
                 await connector.get_by_role('button', name=t('Details', '详情'), exact=True).click()
@@ -174,7 +179,7 @@ async def test_browser_setup_members_agents_connector_review_permissions_and_log
                 await details.get_by_role('button', name=t('Test connection','验证连接'), exact=True).click()
                 await details.get_by_role('button', name=t('Close', '关闭'), exact=True).click()
                 # The check waits for the new connector process to start; on CI's macOS runners that can take longer than 5 s.
-                await playwright.expect(connector).to_contain_text(t('Read check passed','读取验证通过'), timeout=20_000)
+                await playwright.expect(connector).to_contain_text(t('MCP check passed','MCP 验证通过'), timeout=20_000)
 
                 await page.get_by_role('link', name=t('Permissions','权限'), exact=True).click()
                 assert page.url == origin + '/admin/permissions'
@@ -182,7 +187,7 @@ async def test_browser_setup_members_agents_connector_review_permissions_and_log
                 await page.locator('tr[data-connection=browser-notes]').get_by_role('button', name=t('Edit access', '编辑权限'), exact=True).click()
                 card = page.get_by_role('dialog', name=t('Permissions: browser-notes', '权限：browser-notes'), exact=True)
                 await card.locator('summary').click()
-                row = card.get_by_role('row').filter(has_text='browser_notes_list')
+                row = card.get_by_role('row').filter(has_text='browser_notes_list_notes')
                 await row.get_by_label(t('Effect','权限效果'), exact=True).select_option('allow')
                 await row.get_by_role('button', name=t('Save access','保存权限'), exact=True).click()
                 await playwright.expect(card.get_by_role('status')).to_have_text(t('Permissions updated.', '权限已更新。'))
@@ -191,7 +196,7 @@ async def test_browser_setup_members_agents_connector_review_permissions_and_log
                 await page.get_by_label(t('Fixed arguments (JSON object)','固定参数（JSON 对象）'), exact=True).fill('{"folder":"family"}')
                 await page.get_by_role('button', name=t('Save restrictions','保存限制'), exact=True).click()
                 await playwright.expect(page.get_by_role('dialog', name=t('Argument limits','参数限制'), exact=True)).to_have_count(0)
-                reply = (await rpc(origin, TOKEN_HOUSE, 'tools/call', {'name':'browser_notes_list','arguments':{}})).json()
+                reply = (await rpc(origin, TOKEN_HOUSE, 'tools/call', {'name':'browser_notes_list_notes','arguments':{}})).json()
                 assert 'family note kept by person_a' in reply['result']['content'][0]['text']
                 assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 if directory := os.environ.get('AGW_TEST_ARTIFACTS'):
@@ -261,7 +266,7 @@ async def test_amazon_session_file_create_and_rotate(tmp_path, monkeypatch):
     slot = 'ORDERS_SESSION_SECRET'
     (directory / 'amazon-orders.json').write_text(json.dumps({
         'id': 'amazon-orders', 'label': 'Amazon Orders', 'kind': 'stdio',
-        'command': [sys.executable, '-m', 'agent_gateway.demo_connector'],
+        'command': [sys.executable, CONNECTOR],
         'env': {'DEMO_API_KEY': 'synthetic-test-credential'},
         'credentials': {slot: 'Amazon session file'},
     }))

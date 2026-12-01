@@ -55,16 +55,10 @@ CATALOG = {
                         ("send_message", "send"), *ORGANIZE_TOOLS],
               "writes": {"send_message", *(name for name, _ in ORGANIZE_TOOLS)},
               "probe": ("search_messages", {"query": "in:inbox", "limit": 1})},
-    "reminders": {"label": ("Reminders Mac helper", "提醒事项 Mac 辅助服务"), "fields": ["url"], "secrets": ["token"],
-                  "tools": [("reminders_lists", "lists"), ("reminders_list", "list"), ("reminders_get", "get")],
-                  "probe": ("reminders_lists", {})},
     "local": LOCAL_SPEC,
     "gateway_config": {"label": ("Gateway configuration", "网关配置"), "fields": [], "secrets": [],
                        "tools": [("read", "read"), ("provision", "provision")],
                        "writes": {"provision"}, "probe": (None, {})},
-    "demo": {"label": ("Demo notes", "模拟笔记"), "fields": [], "secrets": [],
-             "tools": [("list_notes", "list"), ("get_note", "get"), ("add_note", "add")],
-             "probe": ("list_notes", {"folder": "inbox"})},
 }
 
 
@@ -206,12 +200,10 @@ class ManagedStore:
 def kind_of(conn):
     if conn.plugin:
         return "web" if is_website(conn) else "local"
-    if conn.transport == "http" and conn.service == "reminders":
-        return "reminders"
     if conn.transport == "http":
         return "remote"
     command = " ".join(conn.command)
-    for needle, kind in (("demo_connector.py", "demo"), ("agent_gateway.demo_connector", "demo"), ("connectors.imap_mail", "imap"),
+    for needle, kind in (("connectors.imap_mail", "imap"),
                          ("connectors.caldav_calendar", "caldav"), ("connectors.gmail", "gmail"),
                          ("connectors.gateway_config", "gateway_config")):
         if needle in command:
@@ -276,8 +268,7 @@ def tool_access(conn, tool):
         return tool.access
     kind = kind_of(conn)
     if kind in CATALOG and tool.upstream in {name for name, _ in CATALOG[kind]["tools"]}:
-        return "write" if ((kind == "demo" and tool.upstream == "add_note") or
-                           tool.upstream in CATALOG[kind].get("writes", ())) else "read"
+        return "write" if tool.upstream in CATALOG[kind].get("writes", ()) else "read"
     return "write"
 
 
@@ -429,21 +420,14 @@ def make_connection(body, cfg, values, *, gmail_email=None, plugins=None):
                              transport="stdio", command=command, env=env, secret_env=refs, socket=plugin.socket,
                              max_concurrency=1, timeout_seconds=60, tools=[]), fresh
 
-    service = {"demo": "notes", "imap": "imap-mail", "caldav": "caldav-calendar"}.get(kind, kind)
+    service = {"imap": "imap-mail", "caldav": "caldav-calendar"}.get(kind, kind)
     raw = {"id": name, "service": previous.service if previous else service,
            "account": account, "owner": owner,
            "approver": previous.approver if previous else None,
            "transport": "stdio", "timeout_seconds": 60,
            "command": [sys.executable, "-m", "agent_gateway.connectors." + {"imap": "imap_mail", "caldav": "caldav_calendar"}.get(kind, kind)],
            "env": {}, "secret_env": {}}
-    if kind == "demo":
-        raw["command"] = [sys.executable, "-m", "agent_gateway.demo_connector"]
-        raw["env"] = {"DEMO_ACCOUNT": owner}
-        old_ref = previous.secret_env.get("DEMO_API_KEY") if previous else None
-        key = credential_ref("demo", old_ref)
-        fresh[key] = values.get(old_ref) or "demo-only-" + secrets.token_urlsafe(24)
-        raw["secret_env"] = {"DEMO_API_KEY": key}
-    elif kind == "imap":
+    if kind == "imap":
         port = field("port", "993")
         host = field("host", "imap.mail.me.com")
         if not port.isdecimal() or not 1 <= int(port) <= 65535 or any(c in host for c in "/@?#"):
@@ -506,13 +490,6 @@ def make_connection(body, cfg, values, *, gmail_email=None, plugins=None):
                 fresh.get(ref, values.get(ref)) == values.get(previous.secret_env.get(key)) for key, ref in raw["secret_env"].items()):
             raw["mailbox_email"] = previous.mailbox_email
             raw["mailbox_aliases"] = previous.mailbox_aliases
-    elif kind == "reminders":
-        raw.update(transport="http", url=field("url"), command=[], bearer_secret=secret("token", ""))
-        parts = urlsplit(raw["url"])
-        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.fragment or parts.query:
-            raise Refused("https_url_required", 400)
-        # Plain HTTP helpers must be exposed through an HTTPS reverse proxy. The
-        # existing YAML-only escape hatch remains unavailable to web input.
     # Keep reviewed restrictions and names, and present newly bundled tools for
     # explicit review. No policy rule is added, so additions start denied.
     raw["tools"] = [t.model_dump(mode="json") for t in previous.tools

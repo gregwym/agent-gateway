@@ -11,8 +11,8 @@
 - 每个 `(service, account)` 是一条独立的上游连接，只拿到自己账号的凭据。
 - 默认拒绝；工具必须同时出现在连接的 `tools` 和某条 `policy` 规则里才存在。
 - 远程/自定义上游定义经人工审阅写入 lock；定义变化会停用工具。标准内置连接器随安装包同步能力，新工具默认拒绝。
-- 自带统一 IMAP/SMTP 邮件连接、Gmail（REST + OAuth），以及只读 iCloud 日历（CalDAV）和
-  Apple 提醒事项（EventKit，实验性）。**Gmail 选择只读时，由 Google 在凭据层强制执行**，见 7.3。
+- 自带统一 IMAP/SMTP 邮件连接、Gmail（REST + OAuth），以及只读 iCloud 日历（CalDAV）。
+  **Gmail 选择只读时，由 Google 在凭据层强制执行**，见 7.3。
 - 读取和写入分别可选直接允许或逐次 Passkey 审批。需要审批时，由配置的成员或群组内任意成员核对
   **那一次调用的确切内容**，批准只能用一次。内置邮件连接的发信权限单独配置，默认逐次审批。
   没有配置审批页面时，`approval_required` 的工具永远不会执行。
@@ -125,7 +125,6 @@ Agent 可通过 MCP 发起操作审批。成员的通行密钥注册链接由管
 | 邮件解析（MIME、编码、附件） | 标准库 `email` |
 | CalDAV 协议、重复事件展开 | [`caldav`](https://github.com/python-caldav/caldav)（及其依赖 `icalendar`、`recurring-ical-events`） |
 | Gmail | Gmail REST API，经 SDK 自带的 HTTP 客户端 `httpx2`；授权流程用 Google 的 `google-auth-oauthlib`（只在取 Token 的那一次） |
-| 提醒事项 | macOS EventKit，经 `pyobjc` |
 | 网关代码 | Token → principal 的映射、策略求值、lock 文件、pin / allow_values 的 schema 改写、上游连接生命周期、错误归一化、脱敏、审计、CLI；审批请求的状态机和页面；Connector 中将库的服务操作包装为工具的那一层 |
 
 ## 5. 身份认证的关键风险
@@ -178,7 +177,7 @@ Connector 不是新的抽象，就是一个普通的 MCP Server，外加四条�
 3. 工具不接受账号、用户或凭据参数。
 4. 工具结果里不出现凭据。
 
-[examples/demo_connector.py](../examples/demo_connector.py) 是模板（其中 `debug_dump`、`crash` 等是故意做坏的测试工具，不要照抄）。
+`tests/fixtures/demo_connector.py` 只供测试使用，不随 Gateway 安装或镜像发布。
 接入步骤：加 connection → `agw secret set` → `agw lock` 审阅定义 → 写 policy → 重启。
 
 ### 7.2 自带的 Connector
@@ -191,7 +190,6 @@ Connector 不是新的抽象，就是一个普通的 MCP Server，外加四条�
 | `imap_mail` | iCloud Mail / IMAP + SMTP，同一账号一条连接 | `list_mailboxes`、`search_messages`、`get_message`、`get_attachment`、`list_messages`、`get_messages`、`set_message_state`、`move_messages`、`archive_messages`、`trash_messages`、`send_message` | 同一 App 专用密码 | 读工具使用 `EXAMINE` / `BODY.PEEK`；写工具由 Agent 权限及审批控制 |
 | `caldav_calendar` | iCloud 日历（任何 CalDAV 服务器） | `list_calendars`、`list_events`、`get_event`、`check_conflicts` | App 专用密码 | 只在 Connector 发出的请求这一层 |
 | `gmail` | Gmail | `search_messages`、`get_message`、`get_attachment` | OAuth refresh token，scope 只有 `gmail.readonly` | **凭据层**，由 Google 强制 |
-| `reminders_eventkit` | Apple 提醒事项（实验性，见 7.6） | `list_lists`、`list_reminders`、`get_reminder` | 没有凭据；macOS 对「提醒事项」的完全访问授权 | 只在 Connector 的代码这一层 |
 
 接口行为：
 
@@ -222,7 +220,6 @@ Connector 不是新的抽象，就是一个普通的 MCP Server，外加四条�
 | Gmail | 默认只读；整理和发送由配置单独控制 | Gmail API 搜索、读取、标签和废纸篓操作；仅在开启发送时调用 `messages.send` | 每次刷新都校验 Google 报告的 scope 与配置完全一致 |
 | iCloud Mail | App 专用密码**能收发邮件、删除邮件，也能访问日历和通讯录**。Apple 不提供只读的、或只限某一项服务的密码 | 读取工具用 `EXAMINE` 和 `BODY.PEEK`；0.5 起同一连接另有状态修改、移动及 SMTP 发信工具，由 Gateway 的 write 权限控制 | **工具白名单层只读。** write 可逐次审批或明确免审批；拿到密码或控制进程的人不受工具列表限制 |
 | iCloud 日历 | 同上，是同一种密码 | 只有 PROPFIND 和 REPORT | 同上 |
-| 提醒事项 | macOS 对提醒事项只有「完全访问」一种授权，没有只读；授权是给**应用**的，同一个应用名下启动的任何程序都有 | 只调用读取接口 | 同上，而且见 7.6 |
 
 因此：
 
@@ -238,7 +235,7 @@ Connector 不是新的抽象，就是一个普通的 MCP Server，外加四条�
 现有上游 MCP 可通过配置接入，工具定义需要显式审阅。只读分类由受信任的目录或管理员提供，
 不能直接信任上游 `readOnlyHint`。工具清单限制的是 Agent 的可调用能力，不缩小上游凭据本身的权限。
 
-服务连接器应保留原生服务语义。内置连接器使用 IMAPClient、CalDAV、Gmail API 和 EventKit，
+服务连接器应保留原生服务语义。内置连接器使用 IMAPClient、CalDAV、Gmail API，
 各连接拥有独立的账号上下文。工具发现成功只证明 MCP 服务可用，业务账号登录需要独立验证。
 
 ### 7.5 Gmail
@@ -251,27 +248,6 @@ Connector 不是新的抽象，就是一个普通的 MCP Server，外加四条�
 - **OAuth 应用处于「Testing」发布状态时，refresh token 7 天后失效**，需要重新授权。要长期使用，把应用发布为
   「In production」；`gmail.readonly` 是受限 scope，未经验证的应用在授权页会显示警告，应按实际应用状态核对授权限制。
   这一点来自 Google 的文档，本项目没有实测过。
-
-### 7.6 提醒事项（实验性）
-
-升级后的 iCloud 提醒事项不再通过 CalDAV 提供，能读到它的只有登录了该 Apple ID 的 Apple 设备上的 EventKit。
-由此带来三个代码解决不了的约束：
-
-1. **数据跟着 macOS 登录会话走。** Connector 必须运行在那个人自己的 macOS 用户会话里。同一台 Mac 上的另一个用户、
-   或 Linux 上的 Gateway 容器，都读不到。多个账号需要各自的 macOS 会话或设备授权，不能通过切换工具参数访问另一账号。
-2. **授权是完全访问，而且是给应用的。** macOS 把授权记在「负责的应用」名下（从终端启动就是终端应用）。
-   同一个应用名下启动的任何程序都获得同样的完全访问，包括在那个终端里运行的 Agent。
-3. **如果 Agent 以同一个 macOS 用户运行，或者有完全磁盘访问权限，Gateway 对提醒事项不提供任何隔离**：
-   Agent 可以不经过 Gateway 直接读写。这种情况下接入提醒事项只是提供了便利，不是安全边界。
-
-接入方式（部署步骤见 [deployment.md](deployment.md) 的「提醒事项」一节）：那个人的 Mac 上跑第二个原生的 `agw`，
-只暴露这一个 Connector 给一个 client，也就是主 Gateway；主 Gateway 把它当作一个 HTTP 上游，用 `bearer_secret` 连接。
-没有为此写新的传输或代理代码。
-
-**状态：** 模拟测试覆盖数据转换、排序以及「未授权时不读也不弹窗」；
-真实 Reminders Connector 已在独立进程中通过 EventKit 替身执行，并覆盖两个个人 helper 串联主 Gateway 的账号隔离。
-模拟验收覆盖全部只读工具。**没有**对真实提醒事项数据运行过，**没有**走过 macOS 的授权弹窗；
-以后台服务（launchd）方式运行时能否获得授权仍需要在实际部署时确认。
 
 ### 7.7 后续平台接入范围
 
@@ -397,7 +373,7 @@ Passkey 邀请或撤销，以及会引入或改变连接凭据和工具的操作
    邮件操作另列出所涉邮件的发件人、标题和日期，但 Agent 没有直接读取权限时没有这份预览，只能看邮件 ID。
 5. **审批页面没有访问控制**，知道请求地址（192 位随机数）的人就能看到内容，但没有 Passkey 就不能决定。
    地址会出现在 Agent 的对话里，所以应把请求内容视为「Agent 及其模型提供商已经知道的东西」。
-6. **不涉及支付、转账等高风险动作。** 当前自带写工具限于邮件操作和模拟笔记，是否需要审批由显式策略决定。
+6. **不涉及支付、转账等高风险动作。** 当前自带写工具限于邮件操作，是否需要审批由显式策略决定。
 
 ## 9. 尚未实现或无法保证
 
@@ -407,12 +383,11 @@ Passkey 邀请或撤销，以及会引入或改变连接凭据和工具的操作
 | 区分共享 Agent 背后是哪个人 | 当前 Token 只识别 Agent；权限必须适合所有共用该 Token 的人 |
 | 对真实 iCloud Mail / iCloud 日历 / Gmail 的完整验证 | 未完成；自动验收使用本地 IMAP、CalDAV 和模拟 Google；单次连接成功不替代完整验证 |
 | 审批浏览器验证 | Chromium + 虚拟认证器已覆盖；实体设备和浏览器兼容性需单独验证（8.5） |
-| 提醒事项 | **实验性，未在真实数据上运行**（7.6） |
 | 新邮件通知 | 只用模拟 Google、pymap 和本地签名接收方验证过（7.8）；真实 Gmail 历史、iCloud 和 OpenBot 接收需部署后核对 |
-| 上游凭据层的只读 | 只有 Gmail 成立；iCloud 和提醒事项做不到（7.3） |
+| 上游凭据层的只读 | 只有 Gmail 成立；iCloud 做不到（7.3） |
 | 审批不被主机上的人绕过 | **做不到**（8.5） |
 | 独立主机上的审批服务 | 没有；只有接口 |
-| 自带的写工具 | IMAP 状态/移动/归档/废纸篓、SMTP 发信已实现；Gmail 可选择整理和发送；Calendar / Reminders 仍只读 |
+| 自带的写工具 | IMAP 状态/移动/归档/废纸篓、SMTP 发信已实现；Gmail 可选择整理和发送；Calendar 仍只读 |
 | 扩展服务 connector | 尚未接入；通用 Proxy 的可用性不代表具体平台集成已完成 |
 | 通用远程 MCP 网页管理 / 上游 OAuth | 已实现；网页配置 HTTP 连接、工具选择与分类、OAuth 发现和刷新、Bearer / API Key |
 | 防内容中的 Prompt Injection | **不防**。只保证被误导的模型仍受其 Token 的权限约束；邮件正文、日历标题等原样返回（工具描述里提示了它们是数据） |
@@ -428,7 +403,7 @@ Passkey 邀请或撤销，以及会引入或改变连接凭据和工具的操作
 
 ## 10. 安全测试对照
 
-测试使用真实的 Gateway 和 Connector 进程，对面是本地替身服务；所有账号、邮件、日程和提醒事项均为测试数据。
+测试使用真实的 Gateway 和 Connector 进程，对面是本地替身服务；所有账号、邮件、日程均为测试数据。
 完整入口是 `python scripts/acceptance.py --docker`，报告保存在 `run/acceptance/`。
 
 | 要求 | 测试 | 说明 |
@@ -449,9 +424,8 @@ Passkey 邀请或撤销，以及会引入或改变连接凭据和工具的操作
 | Gmail 的搜索、正文、附件、Token 刷新和失效、scope 检查 | `test_connector_gmail.py` | 对面是一个模拟 Google 接口的本地服务；授权助手用 Google 的真实客户端库走完整流程 |
 | 读取操作不写 | 以上三个文件 | IMAP 读取前后邮箱和标记不变；CalDAV 只出现 PROPFIND / REPORT；只读 Gmail 只出现 GET 和 Token 请求；邮件写工具单独验收 |
 | 浏览器审批页面 | `test_passkey_browser.py` | 真实 Chromium、真实页面脚本、虚拟 WebAuthn 认证器；中英文手机布局和参数安全显示 |
-| 提醒事项经两层网关 | `test_reminders_gateway.py` | 两个独立 EventKit 替身进程；真实 HTTP 网关串联；列表、详情、完成状态、账号隔离、审计脱敏 |
 | 容器部署 | `test_deployment.py` | 实际镜像、独立临时卷；非 root、只读挂载、无 capabilities、审批跨重启保留、Connector 恢复 |
-| 示例配置可用 | `test_config.py` | 两份示例填好后能加载；household 示例引用的工具名和 pin 参数在 Connector 里真实存在 |
+| 示例配置可用 | `test_config.py` | household 示例填好后能加载；household 示例引用的工具名和 pin 参数在 Connector 里真实存在 |
 | 网页初始化和管理权限 | `test_admin.py` | 一次性初始化、域名和 UV 校验、会话撤销、CSRF、成员不能成为管理员、写盘失败、在途调用与 Token 撤销 |
 | 网页 Google 授权 | `test_admin_oauth.py` | 仿 Google；state 和 PKCE、会话绑定、只读 scope、令牌不回浏览器、撤销和过期 |
 | 网页完整操作 | `test_admin_browser.py` | 英文桌面、中文手机；注册、成员、Token、连接器审阅和验证、跨账号授权、参数限制、退出再登录 |
