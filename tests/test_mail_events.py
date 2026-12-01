@@ -781,15 +781,14 @@ async def test_live_gmail_rename_keeps_pending_notifications_cursor_and_sent_cop
     path = await prepare(tmp_path / "gateway", web_config(port, google, receiver.url), secrets={**BASE_SECRETS, **SECRETS})
     seed_webhook(path, receiver.url, ["gmail-a"])
     connectors = load_config(path).audit.path.parent / "connectors"
-    old_dir = connectors / "gmail-a"
-    old_dir.mkdir(parents=True)
-    sent = old_dir / "sent-test" / "pending.eml"
+    state_dir = connectors / "gmail.person_a"
+    state_dir.mkdir(parents=True)
+    sent = state_dir / "sent-test" / "pending.eml"
     sent.parent.mkdir()
     sent.write_bytes(b"pending sent copy")
     pending = {"id": "pending0delivery", "at": "2026-11-23T20:00:00Z", "data": {"mailbox": "gmail-a", "message_ids": ["18c0e9"]}}
     old = {"account": "mailbox@example.test", "cursor": {"history_id": "1000"}, "checked_at": time.time() - 60, "queues": {"primary": [pending]}}
-    (old_dir / "mail-events-web.json").write_text(json.dumps(old))
-    state_dir = connectors / "gmail.person_a"
+    (state_dir / "mail-events-web.json").write_text(json.dumps(old))
     saved_path = state_dir / "mail-events-web.json"
     receiver.statuses = [503] * 100
     google.add_message(refresh, "18c0ea", raw("arrives before restarting"))
@@ -798,7 +797,7 @@ async def test_live_gmail_rename_keeps_pending_notifications_cursor_and_sent_cop
         with anyio.fail_after(20):
             while not receiver.attempts:
                 await anyio.sleep(0.05)
-        assert not old_dir.exists() and (state_dir / "sent-test" / "pending.eml").read_bytes() == b"pending sent copy"
+        assert (state_dir / "sent-test" / "pending.eml").read_bytes() == b"pending sent copy"
         assert json.loads(saved_path.read_text())["cursor"] == {"history_id": "1001"}
         receiver.statuses = []
         renamed = await change(http, "connections/rename", id="gmail-a", name="gmail-b")
@@ -885,18 +884,17 @@ async def test_live_imap_rename_keeps_the_cursor(tmp_path, receiver):
         seed_webhook(path, receiver.url, ["icloud-a"])
         connectors = load_config(path).audit.path.parent / "connectors"
         from agent_gateway.connectors._sent import SentCopies
-        old_dir = connectors / "icloud-a"
-        copies = SentCopies(old_dir, USER, lambda: None, delay=0)
+        state_dir = connectors / "icloud-mail.person_a"
+        copies = SentCopies(state_dir, USER, lambda: None, delay=0)
         message = EmailMessage()
         message["Message-ID"], message["Subject"] = "<pending-rename@example.test>", "pending Sent copy"
         message.set_content("Pending until the mailbox returns.")
         copies.add(message["Message-ID"], message.as_bytes())
         old = {"account": f"{USER}@localhost:{account.front.port}", "cursor": {"uidvalidity": validity, "last_uid": baseline},
                "checked_at": time.time() - 60, "queues": {"primary": []}}
-        (old_dir / "mail-events-web.json").write_text(json.dumps(old))
-        new = connectors / "icloud-mail.person_a" / "mail-events-web.json"
+        new = state_dir / "mail-events-web.json"
+        new.write_text(json.dumps(old))
         assert cli.cmd_check(SimpleNamespace(config=str(path))) == 0
-        assert old_dir.exists() and not new.parent.exists()
         async with web_gateway(tmp_path / "gw", path=path, port=port) as (_, http, origin, _):
             await setup(http, origin, path)
             with anyio.fail_after(15):
@@ -918,7 +916,7 @@ async def test_live_imap_rename_keeps_the_cursor(tmp_path, receiver):
             return client
 
         resumed = SentCopies(new.parent, USER, connect, delay=0)
-        assert len(resumed.pending()) == 1 and not old_dir.exists()
+        assert len(resumed.pending()) == 1
         resumed.run_once()
         assert not resumed.pending()
         with connect() as client:

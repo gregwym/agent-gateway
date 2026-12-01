@@ -509,14 +509,9 @@ async def test_prepared_oauth_uses_staged_credentials_and_applies_exact_agent_gr
         used = await invoke(read_tool, "prepared-call", {}, connection=args["id"])
         assert "result" in used and "simulated result" in used["result"]["content"][0]["text"], used
         stored = gw.app.state.admin.store
-        legacy = stored.candidate()
-        legacy["oauth_client_names"] = {client_args["id"]: "Legacy alias"}
-        stored.save(legacy)
         public = await state(http)
         assert "name" not in next(client for client in public["oauth_clients"] if client["id"] == client_args["id"])
         assert next(row for row in public["connections"] if row["id"] == args["id"])["settings"]["oauth_client"] == client_args["id"]
-        still_used = await invoke(read_tool, "prepared-call-with-legacy-alias", {}, connection=args["id"])
-        assert "simulated result" in still_used["result"]["content"][0]["text"]
         denied = await invoke(read_tool, "prepared-denied", {}, connection=args["id"], token=TOKEN_A)
         assert denied["error"]["message"] == "Unknown tool"
         renamed_id = "renamed-client"
@@ -713,11 +708,8 @@ async def test_staged_oauth_submission_survives_current_intake_cleanup_and_resta
 
     intake = EncryptedFileStore(tmp_path / "admin.enc.staged", tmp_path / "master.key")
     assert draft["id"] in intake.names()
-    prepared = EncryptedFileStore(tmp_path / "admin.enc.prepared", tmp_path / "master.key")
-    prepared.set("oauth-intake-retired", json.dumps({"credentials": {"client_secret": "discarded-secret"}}))
 
     async with web_gateway(tmp_path, path=path, port=port) as (gw, _, _, _):
-        assert "oauth-intake-retired" not in prepared.names()
         # The current sweeper also preserves staging for a live OAuth draft.
         gw.app.state.admin.provisioning.prune_intake()
         read = await call("read", "read-after-rollback", {})

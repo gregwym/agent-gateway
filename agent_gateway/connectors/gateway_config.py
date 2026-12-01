@@ -73,12 +73,6 @@ class Provisioning:
         self.prepared = EncryptedFileStore(path.with_name(path.name + ".prepared"), cfg.secrets.key_file)
         self.intake = EncryptedFileStore(path.with_name(path.name + ".staged"), cfg.secrets.key_file)
 
-    def retire_intake(self):
-        # One release only, at service startup.
-        for key in self.prepared.names():
-            if key.startswith("oauth-intake-"):
-                self.prepared.delete(key)
-
     @staticmethod
     def stored_rows(store, key="proposals"):
         if key not in store.names():

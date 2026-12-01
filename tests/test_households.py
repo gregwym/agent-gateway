@@ -118,58 +118,6 @@ def test_household_relationships_bound_grants_and_shared_approvers():
         Config.model_validate(invalid)
 
 
-async def test_retired_fields_are_persisted_only_at_service_start_and_deleted_clients_stay_deleted(tmp_path):
-    from types import SimpleNamespace
-    from agent_gateway import cli
-    from service_helpers import free_port
-    from test_admin import web_gateway
-
-    port = free_port()
-    raw = approval_config(origin=f"http://localhost:{port}")
-    raw["admin"] = {"owner": "person_a", "state": "admin.enc"}
-    path = await prepare(tmp_path, raw)
-    cfg = load_config(path)
-    gateway = Gateway(cfg, Lock.load(cfg.lock_file), resolve_secrets(cfg), Audit(None))
-    store = ManagedStore(gateway)
-    legacy = store.candidate()
-    legacy["revision"] = 7
-    legacy["display_names"] = {"person_a": "Retired alias"}
-    legacy["gmail_client"] = {"client_id": "sole-client", "client_secret": "sole-secret"}
-    legacy["web_mail_takeovers"] = ["mail"]
-    for section in ("members", "households"):
-        for row in legacy["config"][section]:
-            row["name"] = "Retired name"
-    store.save(legacy)
-    before = cfg.admin.state.read_bytes()
-    checked = ManagedStore(gateway)
-    assert checked.state["gmail_oauth_client"] == "gmail"
-    assert "gmail_client" not in checked.state
-    assert cfg.admin.state.read_bytes() == before
-    assert cli.cmd_check(SimpleNamespace(config=str(path))) == 0
-    assert cfg.admin.state.read_bytes() == before
-    async with web_gateway(tmp_path, path=path, port=port) as (running, _, _, _):
-        restarted = running.app.state.admin.store
-        persisted = json.loads(restarted.file.get("state"))
-        assert cfg.admin.state.read_bytes() != before
-        assert persisted == restarted.state and persisted["revision"] == 7
-        assert not {"display_names", "gmail_client", "web_mail_takeovers"} & persisted.keys()
-        assert persisted["oauth_clients"]["gmail"]["client_secret"] == "sole-secret"
-        assert all("name" not in row for section in ("members", "households") for row in persisted["config"][section])
-        assert persisted["config"]["policy"] == legacy["config"]["policy"]
-        assert persisted["config"]["clients"] == legacy["config"]["clients"]
-    rewritten = cfg.admin.state.read_bytes()
-    async with web_gateway(tmp_path, path=path, port=port):
-        assert cfg.admin.state.read_bytes() == rewritten
-    # Once retired, removing the pool/default cannot resurrect the old duplicate.
-    deleted = dict(persisted, oauth_clients={})
-    deleted.pop("gmail_oauth_client")
-    store.save(deleted)
-    async with web_gateway(tmp_path, path=path, port=port) as (running, _, _, _):
-        current = running.app.state.admin.store.state
-        assert not current["oauth_clients"] and "gmail_oauth_client" not in current
-        assert "gmail_client" not in current
-
-
 async def test_retired_non_household_saved_state_is_rejected(tmp_path):
     raw = approval_config()
     raw["admin"] = {"owner": "person_a", "state": "admin.enc"}

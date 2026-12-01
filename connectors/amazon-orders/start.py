@@ -25,7 +25,8 @@ connection = os.environ.pop("AGW_SIDECAR_CONNECTION", None)
 base_jar = Path(os.environ["AMAZON_COOKIE_JAR_PATH"])
 if connection:
     directory = base_jar.parent / connection
-    # One release only: the former key included the member ID.
+    # Temporary: the former key included the member ID. Remove once production
+    # shows this connection started on 0.37.0 or later; until then it still moves.
     previous = list(base_jar.parent.glob(connection + ".*"))
     if previous:
         if len(previous) != 1 or directory.exists():

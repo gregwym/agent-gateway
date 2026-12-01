@@ -747,7 +747,6 @@ class AdminController:
             clients[new] = clients.pop(old)
             if state.get("gmail_oauth_client") == old:
                 state["gmail_oauth_client"] = new
-            state.get("oauth_client_names", {}).pop(old, None)
             refs = {}
             for conn in state["config"]["connections"]:
                 ref = conn.get("oauth_ref")
