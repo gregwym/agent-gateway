@@ -92,7 +92,7 @@ async def open_client(conn: ConnectionCfg, secrets: dict[str, str], oauth=None, 
         if conn.socket:
             env.pop("AGW_SIDECAR_CONNECTION", None)
             if persistent_sidecar_state:
-                env["AGW_SIDECAR_CONNECTION"] = f"{conn.service}.{conn.account}.{conn.owner}"
+                env["AGW_SIDECAR_CONNECTION"] = f"{conn.service}.{conn.account}"
         params = StdioServerParameters(command=conn.command[0], args=conn.command[1:], env=env)
         # The child's stderr is discarded: connectors log mail subjects and the like.
         with open(os.devnull, "w") as devnull:
