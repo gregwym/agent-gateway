@@ -280,6 +280,21 @@ const messages = {
   oauth_expired: ['OAuth authorization expired. Start again.', 'OAuth 授权已过期，请重新开始。'],
   active_calls_busy: ['Calls are still running. No configuration was changed; try again shortly.', '仍有调用正在执行，配置未变更，请稍后重试。'],
 };
+for (const [stage, labels] of Object.entries({
+  tls_setup: ['TLS context setup', '准备 TLS'], connect: ['connection setup or server greeting', '建立连接或等待服务器问候'],
+  ehlo: ['initial EHLO', '初次 EHLO'], starttls: ['STARTTLS', 'STARTTLS'],
+  tls_ehlo: ['EHLO after TLS', 'TLS 后 EHLO'], login: ['login', '登录'],
+})) {
+  for (const [kind, reasons] of Object.entries({
+    timeout: ['timed out', '超时'], disconnected: ['disconnected', '连接断开'],
+    refused: ['connection refused', '连接被拒绝'], io: ['I/O failure', '输入输出错误'],
+  })) {
+    messages[`smtp_${stage}_${kind}`] = [
+      `SMTP failed during ${labels[0]}: ${reasons[0]}. The message was not submitted.`,
+      `SMTP 在${labels[1]}阶段失败：${reasons[1]}。邮件尚未提交。`,
+    ];
+  }
+}
 function el(parent, tag, text, cls) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;

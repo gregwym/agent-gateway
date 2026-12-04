@@ -13,6 +13,14 @@ from email.utils import formatdate, make_msgid
 from ._base import ConnectorError, CredentialGate, Tool, plain, string
 
 
+_STAGES = {'tls_setup': 'TLS context setup', 'connect': 'connection setup or server greeting',
+           'ehlo': 'initial EHLO', 'starttls': 'STARTTLS', 'tls_ehlo': 'EHLO after TLS', 'login': 'login'}
+_FAILURES = {'timeout': 'timed out', 'disconnected': 'disconnected', 'refused': 'connection refused',
+             'io': 'I/O failure'}
+CONNECTION_ERRORS = {f'smtp_{stage}_{kind}': f'SMTP failed during {label}: {reason}. The message was not submitted.'
+                     for stage, label in _STAGES.items() for kind, reason in _FAILURES.items()}
+
+
 def address_literal(value):
     ip = ip_address(value.split("%", 1)[0])
     return f"[IPv6:{ip}]" if ip.version == 6 else f"[{ip}]"
@@ -44,20 +52,26 @@ class Submission:
         address(self.sender)
         self.gate.check()
         smtp, ready = None, False
+        stage = 'tls_setup'
         try:
             context = ssl.create_default_context()
             # Avoid smtplib's unbounded getfqdn() lookup of the gateway host.
             # Before EHLO, replace this constructor placeholder with the local
             # socket address (RFC 5321 sections 4.1.1.1 and 4.1.3).
+            stage = 'connect'
             if self.security == "tls":
                 smtp = smtplib.SMTP_SSL(self.host, self.port, timeout=30, context=context, local_hostname="localhost")
             else:
                 smtp = smtplib.SMTP(self.host, self.port, timeout=30, local_hostname="localhost")
             smtp.local_hostname = address_literal(smtp.sock.getsockname()[0])
             if self.security == "starttls":
+                stage = 'ehlo'
                 smtp.ehlo()
+                stage = 'starttls'
                 smtp.starttls(context=context)
+                stage = 'tls_ehlo'
                 smtp.ehlo()
+            stage = 'login'
             smtp.login(self.username, self.password)
             ready = True
             return smtp
@@ -71,8 +85,18 @@ class Submission:
             raise ConnectorError("The SMTP server does not support the required TLS or authentication method. Check its port and security mode.", "smtp_not_supported") from None
         except smtplib.SMTPResponseException as exc:
             raise ConnectorError(f"The SMTP server refused connection or authentication (SMTP {exc.smtp_code}). Check SMTP settings and account access.", "smtp_request_rejected") from None
-        except OSError:
-            raise ConnectorError("The SMTP server could not be reached or disconnected before submission.", "smtp_unreachable") from None
+        except OSError as exc:
+            # smtplib wraps a reply-read timeout in SMTPServerDisconnected.
+            if isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError):
+                kind = 'timeout'
+            elif isinstance(exc, smtplib.SMTPServerDisconnected):
+                kind = 'disconnected'
+            elif isinstance(exc, ConnectionRefusedError):
+                kind = 'refused'
+            else:
+                kind = 'io'
+            code = f'smtp_{stage}_{kind}'
+            raise ConnectorError(CONNECTION_ERRORS[code], code) from None
         finally:
             # On failure, never leave a partially authenticated connection open.
             if not ready and smtp is not None:

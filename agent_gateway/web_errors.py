@@ -73,6 +73,9 @@ def probe_error(kind, result):
                "connector_network_failed", "connector_internal_error", "smtp_credentials_rejected", "smtp_not_configured",
                "smtp_invalid_security", "smtp_invalid_address", "smtp_tls_failed", "smtp_dns_failed", "smtp_not_supported",
                "smtp_request_rejected", "smtp_unreachable"}
+    if kind == 'imap':
+        from .connectors._smtp import CONNECTION_ERRORS
+        allowed.update(CONNECTION_ERRORS)
     if kind == "web":
         allowed.update({"web_login_required", "web_unsafe_address", "web_response_limit", "web_response_encoding",
                         "web_session_busy", "web_session_storage_failed"})
