@@ -14,6 +14,7 @@ from ._base import ConnectorError, CredentialGate, Tool, plain, string
 
 
 _STAGES = {'tls_setup': 'TLS context setup', 'connect': 'connection setup or server greeting',
+           'tcp_connect': 'TCP connection', 'greeting': 'server greeting',
            'ehlo': 'initial EHLO', 'starttls': 'STARTTLS', 'tls_ehlo': 'EHLO after TLS', 'login': 'login'}
 _FAILURES = {'timeout': 'timed out', 'disconnected': 'disconnected', 'refused': 'connection refused',
              'io': 'I/O failure'}
@@ -86,6 +87,11 @@ class Submission:
         except smtplib.SMTPResponseException as exc:
             raise ConnectorError(f"The SMTP server refused connection or authentication (SMTP {exc.smtp_code}). Check SMTP settings and account access.", "smtp_request_rejected") from None
         except OSError as exc:
+            if stage == 'connect':
+                if isinstance(exc, smtplib.SMTPServerDisconnected):
+                    stage = 'greeting'
+                elif isinstance(exc, TimeoutError) and self.security == 'starttls':
+                    stage = 'tcp_connect'
             # smtplib wraps a reply-read timeout in SMTPServerDisconnected.
             if isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError):
                 kind = 'timeout'

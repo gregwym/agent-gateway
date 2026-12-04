@@ -142,10 +142,12 @@ async def test_one_connection_checks_both_protocols_and_requires_exact_send_appr
                 assert not state_dir.exists()
 
 
-async def test_smtp_stage_error_reaches_admin_without_sending(tmp_path):
+@pytest.mark.parametrize('stage,reason', [('login', 'smtp_login_disconnected'),
+                                        ('connect', 'smtp_greeting_disconnected')])
+async def test_smtp_stage_error_reaches_admin_without_sending(tmp_path, stage, reason):
     with mail_account(tmp_path / 'imap', 'account@example.test', 'fake-app-password') as account:
         with smtp_server(tmp_path / 'smtp', cert_pair=(account.cert, account.cert.parent / 'key.pem'),
-                         fail_at='login') as (smtp_port, cert, events, messages, _):
+                         fail_at=stage) as (smtp_port, cert, events, messages, _):
             port = free_port()
             raw = approval_config(origin=f'http://localhost:{port}')
             raw['admin'] = {'owner': 'person_a', 'state': 'admin.enc'}
@@ -156,9 +158,10 @@ async def test_smtp_stage_error_reaches_admin_without_sending(tmp_path):
             async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, path):
                 await setup(http, origin, path)
                 tested = await http.post('/admin/api/connections/test', json={'id': conn['id']})
-                assert tested.status_code == 422 and tested.json()['error'] == 'smtp_login_disconnected'
+                assert tested.status_code == 422 and tested.json()['error'] == reason
                 current = next(c for c in (await state(http))['connections'] if c['id'] == conn['id'])
-                assert current['test']['reason'] == 'smtp_login_disconnected'
-                assert 'LIST' in account.front.commands and events[-1] == 'AUTH'
+                assert current['test']['reason'] == reason
+                assert 'LIST' in account.front.commands
+                assert events[-1:] == (['AUTH'] if stage == 'login' else [])
                 assert not messages and not {'MAIL', 'RCPT', 'DATA'}.intersection(events)
                 assert 'fake-app-password' not in tested.text

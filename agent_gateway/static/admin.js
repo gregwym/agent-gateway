@@ -282,6 +282,7 @@ const messages = {
 };
 for (const [stage, labels] of Object.entries({
   tls_setup: ['TLS context setup', '准备 TLS'], connect: ['connection setup or server greeting', '建立连接或等待服务器问候'],
+  tcp_connect: ['TCP connection', '建立 TCP 连接'], greeting: ['server greeting', '等待服务器问候'],
   ehlo: ['initial EHLO', '初次 EHLO'], starttls: ['STARTTLS', 'STARTTLS'],
   tls_ehlo: ['EHLO after TLS', 'TLS 后 EHLO'], login: ['login', '登录'],
 })) {

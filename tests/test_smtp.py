@@ -159,22 +159,24 @@ def test_smtp_credential_gate_and_certificate_validation(tmp_path, monkeypatch):
         assert events.count("AUTH") == 1 and not messages
 
 
-@pytest.mark.parametrize('stage', ['connect', 'ehlo', 'starttls', 'tls_ehlo', 'login'])
+@pytest.mark.parametrize('stage,implicit', [('connect', False), ('connect', True), ('ehlo', False),
+                                          ('starttls', False), ('tls_ehlo', False), ('login', False)])
 @pytest.mark.parametrize('stall', [False, True])
-def test_smtp_failure_identifies_stage_and_kind_without_submitting(tmp_path, monkeypatch, stage, stall):
-    class BoundedSMTP(smtplib.SMTP):
+def test_smtp_failure_identifies_stage_and_kind_without_submitting(tmp_path, monkeypatch, stage, implicit, stall):
+    class BoundedSMTP(smtplib.SMTP_SSL if implicit else smtplib.SMTP):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **{**kwargs, 'timeout': 2})
 
-    monkeypatch.setattr(smtplib, 'SMTP', BoundedSMTP)
-    with smtp_server(tmp_path, fail_at=stage, stall=stall) as (port, cert, events, messages, _):
+    monkeypatch.setattr(smtplib, 'SMTP_SSL' if implicit else 'SMTP', BoundedSMTP)
+    with smtp_server(tmp_path, implicit=implicit, fail_at=stage, stall=stall) as (port, cert, events, messages, _):
         monkeypatch.setenv('SSL_CERT_FILE', str(cert))
-        sender = Submission('localhost', port, 'starttls', 'account@example.test',
+        sender = Submission('localhost', port, 'tls' if implicit else 'starttls', 'account@example.test',
                             'fake-app-password', 'account@example.test')
         with pytest.raises(ConnectorError) as failure:
             sender.check({})
         kind = 'timeout' if stall else 'disconnected'
-        assert failure.value.code == f'smtp_{stage}_{kind}'
+        expected_stage = 'greeting' if stage == 'connect' else stage
+        assert failure.value.code == f'smtp_{expected_stage}_{kind}'
         label = {'connect': 'server greeting', 'ehlo': 'initial EHLO', 'starttls': 'STARTTLS',
                  'tls_ehlo': 'EHLO after TLS', 'login': 'login'}[stage]
         assert label in str(failure.value)
@@ -189,14 +191,16 @@ def test_smtp_failure_identifies_stage_and_kind_without_submitting(tmp_path, mon
 @pytest.mark.parametrize('error,kind', [(TimeoutError('private-network-data'), 'timeout'),
                                       (ConnectionRefusedError('private-network-data'), 'refused'),
                                       (OSError('private-network-data'), 'io')])
-def test_smtp_socket_failure_does_not_disclose_exception_text(monkeypatch, error, kind):
+@pytest.mark.parametrize('security', ['starttls', 'tls'])
+def test_smtp_socket_failure_does_not_disclose_exception_text(monkeypatch, error, kind, security):
     def fail(*args, **kwargs):
         raise error
     monkeypatch.setattr(socket, 'create_connection', fail)
-    sender = Submission('unused', 587, 'starttls', 'unused', 'unused', 'account@example.test')
+    sender = Submission('unused', 587, security, 'unused', 'unused', 'account@example.test')
     with pytest.raises(ConnectorError) as failure:
         sender.check({})
-    assert failure.value.code == f'smtp_connect_{kind}'
+    stage = 'tcp_connect' if kind == 'timeout' and security == 'starttls' else 'connect'
+    assert failure.value.code == f'smtp_{stage}_{kind}'
     assert 'private-network-data' not in str(failure.value)
 
 
