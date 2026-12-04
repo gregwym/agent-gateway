@@ -1,6 +1,7 @@
 """SMTP acceptance against a local TLS server, never a real mailbox."""
 import base64
 import email
+import smtplib
 import socket
 import socketserver
 import ssl
@@ -15,7 +16,8 @@ from service_helpers import localhost_certificate
 
 
 @contextmanager
-def smtp_server(path, *, implicit=False, reject_auth=False, disconnect_data=False, cert_pair=None, deliver=None):
+def smtp_server(path, *, implicit=False, reject_auth=False, disconnect_data=False, cert_pair=None, deliver=None,
+                fail_at=None, stall=False):
     cert, key = cert_pair or localhost_certificate(path)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
@@ -30,12 +32,24 @@ def smtp_server(path, *, implicit=False, reject_auth=False, disconnect_data=Fals
             conn.settimeout(30)
             reader = conn.makefile("rb")
             recipients = []
+            def fail(stage):
+                if fail_at is None or stage != fail_at:
+                    return False
+                if stall:
+                    reader.read(1)
+                return True
             try:
+                if fail('connect'):
+                    return
                 conn.sendall(b"220 localhost test SMTP\r\n")
                 while line := reader.readline():
                     command, _, arg = line.rstrip(b"\r\n").partition(b" ")
                     command = command.upper()
                     events.append(command.decode())
+                    stage = ('tls_ehlo' if encrypted else 'ehlo') if command == b'EHLO' else {
+                        b'STARTTLS': 'starttls', b'AUTH': 'login'}.get(command)
+                    if fail(stage):
+                        return
                     if command in (b"EHLO", b"HELO"):
                         events.append("EHLO_ARG:" + arg.decode())
                         conn.sendall(b"250-localhost\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n")
@@ -143,6 +157,47 @@ def test_smtp_credential_gate_and_certificate_validation(tmp_path, monkeypatch):
                 sender.check({})
             assert failure.value.code == "smtp_credentials_rejected"
         assert events.count("AUTH") == 1 and not messages
+
+
+@pytest.mark.parametrize('stage', ['connect', 'ehlo', 'starttls', 'tls_ehlo', 'login'])
+@pytest.mark.parametrize('stall', [False, True])
+def test_smtp_failure_identifies_stage_and_kind_without_submitting(tmp_path, monkeypatch, stage, stall):
+    class BoundedSMTP(smtplib.SMTP):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **{**kwargs, 'timeout': 2})
+
+    monkeypatch.setattr(smtplib, 'SMTP', BoundedSMTP)
+    with smtp_server(tmp_path, fail_at=stage, stall=stall) as (port, cert, events, messages, _):
+        monkeypatch.setenv('SSL_CERT_FILE', str(cert))
+        sender = Submission('localhost', port, 'starttls', 'account@example.test',
+                            'fake-app-password', 'account@example.test')
+        with pytest.raises(ConnectorError) as failure:
+            sender.check({})
+        kind = 'timeout' if stall else 'disconnected'
+        assert failure.value.code == f'smtp_{stage}_{kind}'
+        label = {'connect': 'server greeting', 'ehlo': 'initial EHLO', 'starttls': 'STARTTLS',
+                 'tls_ehlo': 'EHLO after TLS', 'login': 'login'}[stage]
+        assert label in str(failure.value)
+        assert 'not submitted' in str(failure.value)
+        assert 'fake-app-password' not in str(failure.value) and 'account@example.test' not in str(failure.value)
+        assert not messages and not {'MAIL', 'RCPT', 'DATA'}.intersection(events)
+        expected = {'connect': [], 'ehlo': ['EHLO'], 'starttls': ['EHLO', 'STARTTLS'],
+                    'tls_ehlo': ['EHLO', 'STARTTLS', 'EHLO'], 'login': ['EHLO', 'STARTTLS', 'EHLO', 'AUTH']}
+        assert [e for e in events if not e.startswith('EHLO_ARG:')] == expected[stage]
+
+
+@pytest.mark.parametrize('error,kind', [(TimeoutError('private-network-data'), 'timeout'),
+                                      (ConnectionRefusedError('private-network-data'), 'refused'),
+                                      (OSError('private-network-data'), 'io')])
+def test_smtp_socket_failure_does_not_disclose_exception_text(monkeypatch, error, kind):
+    def fail(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(socket, 'create_connection', fail)
+    sender = Submission('unused', 587, 'starttls', 'unused', 'unused', 'account@example.test')
+    with pytest.raises(ConnectorError) as failure:
+        sender.check({})
+    assert failure.value.code == f'smtp_connect_{kind}'
+    assert 'private-network-data' not in str(failure.value)
 
 
 @pytest.mark.parametrize("recipient", ["somebody\r\nBcc: secret@example.test", "Name <x@example.test>", "a@b@example.test"])
