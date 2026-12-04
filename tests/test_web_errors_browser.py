@@ -9,20 +9,23 @@ pytestmark = [pytest.mark.anyio, pytest.mark.browser]
 
 
 @pytest.mark.parametrize('locale', ['en-US', 'zh-CN'])
-async def test_smtp_stage_and_failure_kind_appear_on_connection_card(tmp_path, locale):
+@pytest.mark.parametrize('stage,en,zh', [('login', 'login', '登录'),
+                                      ('tcp_connect', 'TCP connection', '建立 TCP 连接'),
+                                      ('greeting', 'server greeting', '等待服务器问候')])
+async def test_smtp_stage_and_failure_kind_appear_on_connection_card(tmp_path, locale, stage, en, zh):
     def t(en, zh):
         return zh if locale == 'zh-CN' else en
     async with admin_page(tmp_path, locale) as (page, origin):
         async def state(route):
             response = await route.fetch()
             body = await response.json()
-            body['connections'][0]['test'] = {'ok': False, 'reason': 'smtp_login_timeout', 'at': 1}
+            body['connections'][0]['test'] = {'ok': False, 'reason': f'smtp_{stage}_timeout', 'at': 1}
             await route.fulfill(response=response, json=body)
         await page.route('**/admin/api/state', state)
         await page.get_by_role('link', name=t('Connectors', '连接器'), exact=True).click()
         card = page.locator('tbody tr[data-connection]').first
         await playwright.expect(card.get_by_role('alert')).to_contain_text(
-            t('SMTP failed during login: timed out', 'SMTP 在登录阶段失败：超时'))
+            t(f'SMTP failed during {en}: timed out', f'SMTP 在{zh}阶段失败：超时'))
         await playwright.expect(card.get_by_role('alert')).to_contain_text(
             t('The message was not submitted.', '邮件尚未提交。'))
 
