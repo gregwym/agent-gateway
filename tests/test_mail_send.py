@@ -188,6 +188,14 @@ async def test_mail_result_is_not_a_false_success_or_safe_retry(tmp_path, monkey
         result, used = await env.finish(await env.call({"to": to, "subject": fault, "text": "Only local fake servers"}))
         assert result["structuredContent"]["outcome"] == expected and used["outcome"] == expected
         assert result["structuredContent"]["status"] == ("partial" if fault == "partial" else "execution_unknown" if fault == "unknown" else "failed")
+        if fault == "partial":
+            from test_client_status import cli, token_file
+            count = len(env.messages)
+            watched = await cli(token_file(tmp_path), env.origin + "/mcp",
+                                result["structuredContent"]["idempotency_key"], "--wait")
+            assert watched.returncode == 1
+            assert json.loads(watched.stdout)["structuredContent"]["status"] == "partial"
+            assert len(env.messages) == count
 
 
 @pytest.mark.parametrize("reply_to", ["", "one@example.test, two@example.test", "broken@@example.test"])

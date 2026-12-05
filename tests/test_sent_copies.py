@@ -178,7 +178,7 @@ def test_rejected_message_data_leaves_no_copy(tmp_path, monkeypatch):
     with mail(tmp_path, monkeypatch) as m:
         monkeypatch.setattr(smtplib.SMTP, "data", lambda self, msg: (554, b"5.6.0 rejected"))
         result = m.send()
-        assert result["results"] == [{"recipient": "ok@example.test", "status": "rejected", "smtp_code": 554,
+        assert result["results"] == [{"recipient": "ok@example.test", "status": "rejected", "smtp_code": 554, "enhanced_status": "5.6.0",
                                        "error": "SMTP rejected the message data. Check message limits and server policy."}]
         assert not m.copies.pending()
 

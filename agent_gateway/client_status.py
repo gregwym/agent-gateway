@@ -14,7 +14,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from .approval_dispatch import ACTIVE, KEY_PROPERTY
 
-TERMINAL = {"succeeded", "denied", "failed", "expired", "cancelled", "execution_unknown"}
+TERMINAL = {"succeeded", "partial", "denied", "failed", "expired", "cancelled", "execution_unknown"}
 
 
 async def status(url: str, token_file: str, key: str, wait: bool) -> types.CallToolResult:
