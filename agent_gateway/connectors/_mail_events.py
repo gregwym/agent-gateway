@@ -10,6 +10,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import tempfile
@@ -18,6 +19,7 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -33,6 +35,18 @@ CHUNK = 200  # identifiers per event, far below webhook body limits (OpenBot: 64
 OUTBOX_LIMIT = 1000  # events kept for a receiver that stays unreachable; the oldest go first
 MARGIN = 60  # a resync also covers this much before the last good check (clock differences)
 WEB_STATE = "mail-events-web.json"
+_webhook_request = ContextVar("webhook_request", default=False)
+
+
+class _WebhookURLLog(logging.Filter):
+    def filter(self, record):
+        if _webhook_request.get() and isinstance(record.args, tuple):
+            record.args = tuple(value.copy_with(query=None) if isinstance(value, httpx2.URL) else value
+                                for value in record.args)
+        return True
+
+
+logging.getLogger("httpx2").addFilter(_WebhookURLLog())
 
 
 @dataclass(frozen=True)
@@ -51,11 +65,14 @@ def post_event(http, target: DeliveryTarget, entry: dict[str, Any]) -> int | Non
     for prefix in ("x-webhook", "x-openbot"):
         headers.update({prefix + "-timestamp": stamp, prefix + "-delivery-id": entry["id"],
                         prefix + "-signature": "sha256=" + signature})
+    token = _webhook_request.set(True)
     try:
         with http.stream("POST", target.url, content=body, headers=headers) as reply:
             return reply.status_code
     except httpx2.HTTPError:
         return None
+    finally:
+        _webhook_request.reset(token)
 
 
 def test_event(target: DeliveryTarget):

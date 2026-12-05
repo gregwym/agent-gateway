@@ -2,13 +2,16 @@
 import hashlib
 import hmac
 import json
+import logging
 import ssl
 import threading
+from types import SimpleNamespace
 
 import anyio
 import httpx2
 import pytest
 
+from agent_gateway import cli
 from agent_gateway.config import load_config
 from agent_gateway.connectors import _mail_events
 from agent_gateway.connectors._mail_events import DeliveryTarget
@@ -19,9 +22,30 @@ pytestmark = pytest.mark.anyio
 KEY = "synthetic-webhook-test-key"
 
 
-@pytest.mark.parametrize("query", ["", "?mode=review", "?mode=review&route=a%2Fb%20c&literal=%252F&plus=a+b&empty=&dup=1&dup=2"],
+def capture_serve_logs(monkeypatch, caplog):
+    class StopAfterLogging(Exception):
+        pass
+
+    def stop(_):
+        raise StopAfterLogging
+
+    def capture(*, level, format):
+        caplog.set_level(level)
+        monkeypatch.setattr(caplog.handler, "formatter", logging.Formatter(format))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(logging, "basicConfig", capture)
+        patch.setattr(cli, "load_config", stop)
+        with pytest.raises(StopAfterLogging):
+            cli.cmd_serve(SimpleNamespace(config=None))
+    assert logging.getLogger("httpx2").getEffectiveLevel() == logging.INFO
+    return caplog
+
+
+@pytest.mark.parametrize("query", ["", "?mode=review", "?mode=review&route=a%2Fb%20c&literal=%252F&plus=a+b&empty=&dup=1&dup=2&token=synthetic-query-credential%2Fprivate"],
                          ids=["plain", "query", "encoded-query"])
-async def test_saved_webhook_requires_confirmation_and_sends_once_over_verified_https(tmp_path, monkeypatch, query):
+async def test_saved_webhook_requires_confirmation_and_sends_once_over_verified_https(tmp_path, monkeypatch, query, caplog):
+    serve_logs = capture_serve_logs(monkeypatch, caplog)
     class ExactReceiver(WebhookReceiver):
         def __init__(self):
             self.request_targets = []
@@ -88,6 +112,36 @@ async def test_saved_webhook_requires_confirmation_and_sends_once_over_verified_
             assert len(receiver.attempts) == 4
             assert KEY not in gw.audit_text() and "admin_mail_webhook_test" in gw.audit_text()
             assert KEY.encode() not in (path.parent / "admin.enc").read_bytes()
+
+        class Source:
+            key = "message_ids"
+
+            def account(self):
+                return "synthetic-account"
+
+            def check(self, cursor, checked_at):
+                return ([] if cursor is None else ["a1"]), {}, {"position": 1}
+
+        watcher = _mail_events.MailEvents(tmp_path / "background", "synthetic-mailbox", Source(),
+                                          {"generic": DeliveryTarget(url, "configured.event", KEY)})
+        try:
+            watcher.run_once()
+            watcher.run_once()
+        finally:
+            watcher._http.close()
+        assert receiver.request_targets == [(receiver.PATH + query).encode()] * 5
+        assert receiver.events[-1]["data"] == {"mailbox": "synthetic-mailbox", "message_ids": ["a1"]}
+        for headers in receiver.headers:
+            for suffix in ("timestamp", "delivery-id", "signature"):
+                assert headers["x-webhook-" + suffix] == headers["x-openbot-" + suffix]
+        logs = serve_logs.text
+        assert "mode=review" not in logs and "synthetic-query-credential" not in logs
+        assert KEY not in logs
+        assert f'POST https://localhost:{front.port}{receiver.PATH} "HTTP/1.1 202' in logs
+        # Requests outside webhook delivery retain their ordinary client logging.
+        with httpx2.Client(transport=httpx2.MockTransport(lambda request: httpx2.Response(204))) as unrelated:
+            unrelated.get("https://ordinary.example.test/?visible=ordinary")
+        assert "visible=ordinary" in serve_logs.text
     finally:
         front.close()
         receiver.close()
