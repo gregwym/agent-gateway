@@ -17,7 +17,7 @@ MAX_LINE = 32 * 1024
 RESULTS = frozenset({"allow", "deny", "error", "queued", "pending", "approve", "cancel"})
 EVENTS = frozenset({
     "admin_confirmed", "admin_connector_preview", "admin_connector_test", "admin_login",
-    "admin_mailbox_paths", "admin_oauth_revoked", "admin_setup", "admin_updated",
+    "admin_mailbox_paths", "admin_mail_webhook_test", "admin_oauth_revoked", "admin_setup", "admin_updated",
     "approval_cancelled", "approval_decided", "approval_dispatch_error", "approval_preview",
     "approval_queue_error", "approval_requested", "auth_failed", "configuration_proposal_rejected",
     "configuration_proposed", "oauth_cleanup_failed", "passkey_enrolled", "passkey_removed",

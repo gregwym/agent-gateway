@@ -198,7 +198,7 @@ const messages = {
   invalid_configuration: ['Check the values and account-sharing permission.', '请检查输入值和跨账号授权选项。'],
   invalid_connector_name: ['Connector names must start with a lowercase letter and use up to 32 lowercase letters, numbers, underscores, or hyphens.', '连接器名称须以小写字母开头，最多 32 个小写字母、数字、下划线或连字符。'],
   duplicate_connector: ['This connector name already exists. Choose another name.', '此连接器名称已存在，请使用其他名称。'],
-  mail_webhook_invalid: ['Enter a valid OpenBot webhook URL and event type, and select a mailbox for a new webhook.', '请填写有效的 OpenBot webhook 地址和事件类型。新增时至少选一个邮箱。'],
+  mail_webhook_invalid: ['Enter a valid HTTPS webhook URL and event type.', '请填写有效的 HTTPS webhook 地址和事件类型。'],
   mail_webhook_duplicate: ['This webhook URL is already configured.', '这个 webhook 地址已经配置。'],
   mail_webhook_name_exists: ['A webhook already uses this name.', '该名称已被其他 webhook 使用。'],
   mail_webhook_limit: ['A mailbox can notify up to eight webhooks.', '每个邮箱最多可通知八个 webhook。'],
@@ -1201,24 +1201,37 @@ function systemSettings() {
   button(clientActions, tr('Add OAuth client', '添加 OAuth 客户端'), remoteOAuthClientDialog);
   button(clientActions, tr('Import Google OAuth client', '导入 Google OAuth 客户端'), gmailClientDialog);
   const webhooks = state.mail_webhooks;
-  if (!webhooks.mailboxes.length && !webhooks.targets.length) return;
   const notifications = el(app, 'section', undefined, 'card');
   el(notifications, 'h2', tr('New-mail notifications', '新邮件通知'));
+  if (webhooks.targets.length) {
+    el(notifications, 'p', tr('Test sends a signed sample event and may start the receiving workflow. Failed tests are not retried.',
+      '点击「测试」会发送带签名的示例事件，可能触发接收方的工作流。测试失败后不会自动重试。'), 'muted');
+  }
   for (const target of webhooks.targets) {
     const row = el(notifications, 'div', undefined, 'actions');
-    el(row, 'span', target.id + ' · ' + (target.connections.join(', ') || tr('Off', '已停用')));
-    button(row, tr('Edit', '编辑'), () => mailWebhookDialog(target));
-    button(row, tr('Delete', '删除'), () => confirmAction(tr('Delete mail notification?', '删除新邮件通知？'),
+    el(row, 'code', target.id + ' · ' + (target.connections.join(', ') || tr('No mailboxes', '未绑定邮箱')));
+    const actions = el(row, 'div', undefined, 'row');
+    button(actions, tr('Edit', '编辑'), () => mailWebhookDialog(target));
+    button(actions, tr('Test', '测试'), async () => {
+      status.textContent = '';
+      const result = await api('settings/mail-webhooks/test', {id: target.id, revision: state.revision});
+      if (result.status === null) status.textContent = tr('Connection failed.', '连接失败。');
+      else if (result.ok) status.textContent = tr(`Test passed (HTTP ${result.status}).`, `测试通过（HTTP ${result.status}）。`);
+      else if (result.status >= 300 && result.status < 400) status.textContent = tr(
+        `Test failed (HTTP ${result.status}). Redirects are not followed.`, `测试失败（HTTP ${result.status}）。未跟随重定向。`);
+      else status.textContent = tr(`Test failed (HTTP ${result.status}).`, `测试失败（HTTP ${result.status}）。`);
+    }, '', tr('Testing…', '正在测试…'));
+    button(actions, tr('Delete', '删除'), () => confirmAction(tr('Delete mail notification?', '删除新邮件通知？'),
       target.id + tr(' — Stop notifications for its mailboxes and discard queued events.', '：停止相关邮箱的推送并丢弃排队通知。'),
       () => mutate('settings/mail-webhooks/remove', {id: target.id})), 'danger');
+    const status = el(row, 'span');
+    status.setAttribute('role', 'status');
   }
-  if (webhooks.mailboxes.length) {
-    button(notifications, tr('Add OpenBot webhook', '添加 OpenBot webhook'), () => mailWebhookDialog());
-  }
+  button(el(notifications, 'div', undefined, 'actions'), tr('Add webhook', '添加 webhook'), () => mailWebhookDialog());
 }
 
 function mailWebhookDialog(target) {
-  const box = modal(target ? tr('Edit OpenBot webhook', '编辑 OpenBot webhook') : tr('Add OpenBot webhook', '添加 OpenBot webhook'));
+  const box = modal(target ? tr('Edit webhook', '编辑 webhook') : tr('Add webhook', '添加 webhook'));
   const name = field(box, tr('Name', '名称'), 'webhook_id', target?.id || '', 'text');
   name.required = true;
   name.maxLength = 48;
@@ -1229,7 +1242,8 @@ function mailWebhookDialog(target) {
     ? tr('Leave blank to keep the current key if the URL is unchanged.', '地址不变时，留空会保留当前密钥。') : '');
   key.autocomplete = 'new-password';
   const group = el(box, 'fieldset');
-  el(group, 'legend', tr('Mailboxes', '邮箱'));
+  el(group, 'legend', tr('Mailboxes (optional)', '邮箱（可选）'));
+  if (!state.mail_webhooks.mailboxes.length) el(group, 'p', tr('No mailboxes configured.', '尚未配置邮箱。'), 'muted');
   const checkboxes = state.mail_webhooks.mailboxes.map(id => {
     const item = el(group, 'label');
     const checkbox = el(item, 'input'); checkbox.type = 'checkbox'; checkbox.value = id;

@@ -54,7 +54,7 @@ def needs_admin_confirmation(operation, body):
         "connections/preview", "connections/save", "connections/apply", "oauth/start", "oauth/mcp/start",
         "settings/gmail-oauth", "oauth-clients/save", "oauth-clients/rename", "oauth-clients/remove", "proposals/reject",
         "web-login/start", "web-login/terminate",
-        "settings/mail-webhooks", "settings/mail-webhooks/remove",
+        "settings/mail-webhooks", "settings/mail-webhooks/remove", "settings/mail-webhooks/test",
         "web-catalog/publisher", "web-catalog/origins",
     }
 
@@ -1206,6 +1206,7 @@ class AdminController:
                     self.auth.session(token)
                     return _json(result, 200)
                 browser_control = operation in ("web-login/start", "web-login/terminate")
+                webhook_test = operation == "settings/mail-webhooks/test"
                 if operation.startswith("web-login/") and not browser_control:
                     return _json(await self.website_login.input(operation.split("/", 1)[1], body, session, token), 200)
                 async with self.editing():
@@ -1217,10 +1218,24 @@ class AdminController:
                             return _json({"error": "admin_confirmation_required", "confirmation": ceremony}, 403)
                         proof = body.pop("confirmation")
                         self.auth.confirm(session, operation, body, revision, proof)
-                    if not browser_control:
+                    if webhook_test:
+                        self._revision(body)
+                        if set(body) != {"revision", "id"} or not isinstance(body["id"], str):
+                            raise Refused("mail_webhook_invalid", 400)
+                        target = self.store.state.get("mail_webhooks", {}).get(body["id"])
+                        if target is None:
+                            raise Refused("not_found", 404)
+                        from .connectors._mail_events import DeliveryTarget, test_event
+                        target = DeliveryTarget(target["url"], target["event_type"], target["secret"])
+                    elif not browser_control:
                         result = await self.operate(operation, body, session)
                         if operation != "members/rename" or not result.get("sign_in_required"):
                             return _json(result, 200)
+                if webhook_test:
+                    result = await anyio.to_thread.run_sync(test_event, target)
+                    self.runtime.gateway.audit.write("admin_mail_webhook_test", principal=self.auth.owner,
+                                                     detail=body["id"], is_error=not result["ok"])
+                    return _json(result, 200)
                 if not browser_control:
                     # Close any active browser flow after releasing the admin lock.
                     if self.website_login.flow:
