@@ -451,10 +451,21 @@ def make_connection(body, cfg, values, *, gmail_email=None, plugins=None):
             raise Refused("smtp_invalid_security", 400)
         raw["env"].update(SMTP_HOST=smtp_host, SMTP_PORT=smtp_port, SMTP_SECURITY=security,
                           SMTP_USERNAME=settings.get("smtp_username", "").strip(), SMTP_SENDER=settings.get("smtp_sender", "").strip())
-        if smtp_host and not raw["env"]["SMTP_USERNAME"]:
+        if smtp_host and not raw["env"]["SMTP_USERNAME"] and "SMTP_USERNAME" not in raw["secret_env"]:
             # Preserve an edited connection's actual old fallback before From changes.
-            raw["env"]["SMTP_USERNAME"] = (smtp_identity(previous.env)[1] if previous else
-                smtp_identity({k: v for k, v in raw["env"].items() if k != "SMTP_SENDER"})[1])
+            if previous:
+                protected = previous.secret_env.keys() & {"IMAP_USERNAME", "IMAP_HOST", "SMTP_SENDER"}
+                effective = {**previous.env, **{key: values[previous.secret_env[key]] for key in protected}}
+                login = smtp_identity(effective)[1]
+                if protected and not previous.env.get("SMTP_USERNAME"):
+                    # A derived protected value must stay in the existing encrypted store.
+                    ref = credential_ref("smtp_username")
+                    fresh[ref] = login
+                    raw["secret_env"]["SMTP_USERNAME"] = ref
+                else:
+                    raw["env"]["SMTP_USERNAME"] = login
+            else:
+                raw["env"]["SMTP_USERNAME"] = smtp_identity({k: v for k, v in raw["env"].items() if k != "SMTP_SENDER"})[1]
         raw["mailbox_email"] = settings.get("mailbox_email", previous.mailbox_email if previous else "") or None
         if raw["mailbox_email"]:
             raw["mailbox_email"] = raw["mailbox_email"].strip() or None
