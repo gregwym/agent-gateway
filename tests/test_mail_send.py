@@ -96,6 +96,11 @@ async def local_mail(tmp_path, monkeypatch, *, provider="smtp", restriction=None
 @pytest.mark.parametrize("provider", ["smtp", "gmail"])
 async def test_shared_new_reply_preview_binding_and_receipt(tmp_path, monkeypatch, provider):
     async with local_mail(tmp_path, monkeypatch, provider=provider) as env:
+        from agent_gateway.catalog_sync import bundled_manifest
+        for conn in env.gateway.cfg.connections:
+            assert _mail_send.PREPARE not in bundled_manifest(conn)
+        tools = (await rpc(env.origin, TOKEN_A)).json()["result"]["tools"]
+        assert not any(_mail_send.PREPARE in tool["name"] for tool in tools)
         args = {"to": ["recipient@example.test"], "cc": ["copy@example.test"], "bcc": ["blind@example.test"],
                 "subject": "New message", "text": "第一行\n第二行", "html": "<img src=x onerror=alert(1)>"}
         pending = await env.call(args)
