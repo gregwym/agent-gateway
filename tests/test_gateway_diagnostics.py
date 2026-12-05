@@ -1,8 +1,6 @@
 """Diagnostics through the real MCP, administration and approval HTTP entrances."""
 import json
 import secrets
-import sys
-import threading
 import time
 from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
@@ -17,7 +15,6 @@ from passkey_helpers import Authenticator, approval_config
 from service_helpers import free_port
 from test_admin import change, rpc, setup, web_gateway
 from test_admin_remote import ISSUER, URL, Remote, apply, consent_complete
-from test_smtp_probe import greeting_server
 
 pytestmark = pytest.mark.anyio
 CONNECTION = "gateway_diagnostics"
@@ -42,71 +39,6 @@ async def grant(http):
     return token
 
 
-async def test_opt_in_smtp_probe_uses_saved_target_existing_grant_and_native_environment(tmp_path, monkeypatch):
-    from agent_gateway.connectors import _smtp_probe
-    with greeting_server() as (smtp_port, received):
-        gateway_port = free_port()
-        raw = approval_config(origin=f"http://localhost:{gateway_port}")
-        raw["admin"] = {"owner": "person_a", "state": "admin.enc"}
-        raw["connections"].append({"id": "smtp-sample", "service": "imap-mail", "account": "synthetic",
-            "owner": "person_a", "transport": "stdio", "command": [sys.executable, "-m", "agent_gateway.connectors.imap_mail"],
-            "env": {"IMAP_HOST": "127.0.0.1", "IMAP_PORT": "1", "IMAP_USERNAME": "fake@example.test",
-                    "SMTP_HOST": "127.0.0.1", "SMTP_PORT": str(smtp_port), "SMTP_SECURITY": "starttls"},
-            "secret_env": {"IMAP_PASSWORD": "mail_password"}, "tools": []})
-        path = await prepare(tmp_path, raw, secrets={**SECRETS, "mail_password": "synthetic-mail-password"})
-        async with web_gateway(tmp_path, path=path, port=gateway_port) as (gw, http, origin, _):
-            await setup(http, origin, path)
-            args = {"connection": "smtp-sample", "smtp_network": True}
-            assert (await call(origin, TOKEN_A, **args))["error"]["message"] == "Unknown tool"
-            token = await grant(http)
-            disk = (tmp_path / "admin.enc").read_bytes()
-            normal = payload(await call(origin, token, connection="smtp-sample"))
-            assert "smtp_network" not in normal and received == []
-            for invalid in ({"smtp_network": True}, {**args, "host": "arbitrary.test"},
-                            {**args, "command": ["anything"]}):
-                assert (await call(origin, token, **invalid))["result"]["isError"]
-            data = payload(await call(origin, token, **args))["smtp_network"]
-            assert data["complete"] and data["execution"] == "gateway"
-            row = next(r for r in data["events"] if r["event"] == "candidate")
-            assert row["greeting"] == "ok" and row["reply_code"] == 220 and received == [b""]
-            assert "INJECTED-BANNER" not in json.dumps(data) and "synthetic-mail-password" not in json.dumps(data)
-
-            def forbidden(*args):
-                raise AssertionError("A rejected target must not launch a network worker")
-            monkeypatch.setattr(_smtp_probe, "run", forbidden)
-            current = gw.app.state.runtime.gateway
-            saved = current.cfg
-            conn = saved.connection("smtp-sample")
-            changed = conn.model_copy(update={"socket": "/tmp/synthetic-sidecar.sock"})
-            current.cfg = saved.model_copy(update={"connections": [changed if c.id == conn.id else c for c in saved.connections]})
-            assert payload(await call(origin, token, **args))["smtp_network"]["status"] == "unsupported_execution"
-            changed = conn.model_copy(update={"secret_env": {**conn.secret_env, "SMTP_HOST": "mail_password"}})
-            current.cfg = saved.model_copy(update={"connections": [changed if c.id == conn.id else c for c in saved.connections]})
-            assert payload(await call(origin, token, **args))["smtp_network"]["status"] == "target_requires_secret"
-            current.cfg = saved
-            assert payload(await call(origin, token, connection="notes-a", smtp_network=True))["smtp_network"]["status"] == "unsupported_execution"
-
-            started, release, calls, first = threading.Event(), threading.Event(), [], []
-            def held(target):
-                calls.append(target)
-                started.set()
-                assert release.wait(5)
-                return {"status": "finished", "complete": True}
-            monkeypatch.setattr(_smtp_probe, "run", held)
-            async def first_probe():
-                first.append(await call(origin, token, **args))
-            async with anyio.create_task_group() as tasks:
-                tasks.start_soon(first_probe)
-                try:
-                    assert await anyio.to_thread.run_sync(started.wait, 3)
-                    assert payload(await call(origin, token, **args))["smtp_network"]["status"] == "busy"
-                finally:
-                    release.set()
-            assert len(calls) == 1 and payload(first[0])["smtp_network"]["complete"]
-            assert (tmp_path / "admin.enc").read_bytes() == disk
-            assert any(r["event"] == "tool_call" and r.get("client") == "last-order-diagnostics" for r in gw.audit())
-
-
 async def test_diagnostic_identity_only_reads_and_never_becomes_group_approver(tmp_path):
     port = free_port()
     raw = approval_config(origin=f"http://localhost:{port}")
@@ -121,6 +53,8 @@ async def test_diagnostic_identity_only_reads_and_never_becomes_group_approver(t
         visible = (await rpc(origin, token)).json()["result"]["tools"]
         assert {t["name"] for t in visible} == {INSPECT, AUDIT, "gateway_call_tool"}
         assert all(t["annotations"]["readOnlyHint"] for t in visible if t["name"] != "gateway_call_tool")
+        inspect_schema = next(t["inputSchema"] for t in visible if t["name"] == INSPECT)
+        assert "smtp_network" not in inspect_schema["properties"]
         reply = await call(origin, token)
         data = payload(reply)
         people = {m["id"]: m["passkey_count"] for m in data["members"]}
@@ -149,7 +83,8 @@ async def test_diagnostic_identity_only_reads_and_never_becomes_group_approver(t
         limited = payload(await call(origin, token, connection="notes-house", tool="house_list_notes"))
         assert "enum" not in limited["connections"][0]["tools"][0]["input_schema"]["properties"]["folder"]
         for args in ({"client": "missing"}, {"connection": "missing"}, {"tool": "a_list_notes"},
-                     {"connection": "notes-a", "tool": "missing"}, {"path": "/etc/passwd"}):
+                     {"connection": "notes-a", "tool": "missing"}, {"path": "/etc/passwd"},
+                     {"connection": "notes-a", "smtp_network": True}):
             assert (await call(origin, token, **args))["result"]["isError"]
         before = (tmp_path / "admin.enc").read_bytes()
         for tool in ("gateway_config_read", "gateway_config_provision", "a_list_notes", "a_add_note"):
