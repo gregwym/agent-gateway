@@ -73,7 +73,8 @@ def reply(sender, source, headers, *, original_subject, thread_id=None):
     if not references or references[-1] != message_id:
         references.append(message_id)
     reference = " ".join(references)
-    subject = plain(original_subject)
+    # Standard header unfolding can retain HTAB; preserve each whitespace position.
+    subject = plain(original_subject.replace("\t", " "))
     if len(subject) > 998 or len(reference) > 998:
         raise ConnectorError("The original reply headers exceed the supported length.", "mail_reply_headers_invalid")
     original = {**source, "message_id": message_id, "in_reply_to": message_id, "references": reference,

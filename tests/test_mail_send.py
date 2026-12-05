@@ -20,11 +20,14 @@ from test_smtp import smtp_server
 
 
 @asynccontextmanager
-async def local_mail(tmp_path, monkeypatch, *, provider="smtp", restriction=None, disconnect=False, direct_send=False):
+async def local_mail(tmp_path, monkeypatch, *, provider="smtp", restriction=None, disconnect=False, direct_send=False,
+                     original_subject="Order  #123"):
     google = FakeGoogle()
     account = google.add_account(REFRESH_A, CLIENT_ID, CLIENT_SECRET, scope=f"{FakeGoogle.READONLY} {FakeGoogle.SEND}")
     original = message("Order  #123", "service@example.test", "account@example.test", "Original body",
                        Reply_To="relay-route@privaterelay.appleid.com", References="<root@example.test>")
+    original = BytesParser(policy=policy.default).parsebytes(original.as_bytes().replace(
+        b"Subject: Order  #123\n", b"Subject: " + original_subject.encode("utf-8") + b"\n", 1))
     google.add_message(REFRESH_A, "a1", original.as_bytes())
     try:
         with mail_account(tmp_path / "imap", "account@example.test", "fake-app-password") as imap:
@@ -94,8 +97,14 @@ async def local_mail(tmp_path, monkeypatch, *, provider="smtp", restriction=None
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("provider", ["smtp", "gmail"])
-async def test_shared_new_reply_preview_binding_and_receipt(tmp_path, monkeypatch, provider):
-    async with local_mail(tmp_path, monkeypatch, provider=provider) as env:
+@pytest.mark.parametrize("original_subject,expected_subject", [
+    ("Order  #123", "Order  #123"),
+    ("订单  #123", "订单  #123"),
+    ("Project update for the December release and delivery timeline\r\n\tincluding the planned handoff",
+     "Project update for the December release and delivery timeline including the planned handoff"),
+])
+async def test_shared_new_reply_preview_binding_and_receipt(tmp_path, monkeypatch, provider, original_subject, expected_subject):
+    async with local_mail(tmp_path, monkeypatch, provider=provider, original_subject=original_subject) as env:
         from agent_gateway.catalog_sync import bundled_manifest
         for conn in env.gateway.cfg.connections:
             assert _mail_send.PREPARE not in bundled_manifest(conn)
@@ -123,13 +132,13 @@ async def test_shared_new_reply_preview_binding_and_receipt(tmp_path, monkeypatc
         request_id = request_id_in(pending["content"][0]["text"])
         draft = (await env.page.view(request_id))[1]["preview"]["mail_send"]
         assert draft["to"] == ["relay-route@privaterelay.appleid.com"]
-        assert draft["reply"]["recipient_source"] == "Reply-To" and draft["subject"] == str(env.original["Subject"])
-        assert draft["reply"]["subject"] == "Order  #123"
+        assert draft["reply"]["recipient_source"] == "Reply-To" and draft["subject"] == expected_subject
+        assert draft["reply"]["subject"] == expected_subject
         result, used = await env.finish(pending)
         assert result["structuredContent"]["status"] == "succeeded"
         wire = env.messages[-1][1] if provider == "smtp" else env.google.sent[-1]
         parsed = BytesParser(policy=policy.default).parsebytes(wire)
-        assert str(parsed["Subject"]) == "Order  #123"
+        assert str(parsed["Subject"]) == expected_subject
         assert parsed["In-Reply-To"] == env.source["message_id"]
         assert parsed["References"] == "<root@example.test> " + env.source["message_id"]
         if provider == "gmail":
@@ -211,3 +220,10 @@ def test_bad_reply_to_never_falls_back_to_from(reply_to):
     with pytest.raises(ConnectorError):
         _mail_send.reply("me@example.test", {"message_id": "<original@example.test>"},
                          {"message_id": "<original@example.test>", "from": "fallback@example.test", "reply_to": reply_to}, original_subject="")
+
+
+@pytest.mark.parametrize("subject", ["Subject\r\nBcc: injected@example.test", "Subject\x00suffix"])
+def test_original_subject_still_rejects_line_breaks_and_other_controls(subject):
+    with pytest.raises(ConnectorError):
+        _mail_send.reply("me@example.test", {"message_id": "<original@example.test>"},
+                         {"message_id": "<original@example.test>", "from": "reply@example.test"}, original_subject=subject)
