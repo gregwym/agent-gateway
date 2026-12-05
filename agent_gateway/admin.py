@@ -263,7 +263,7 @@ class AdminController:
                                     for key in conn.secret_env
                                 } if conn.plugin else {},
                                 "mailbox_access": conn.mailbox_access if bundled_kind(conn) in ("imap", "gmail") else None,
-                                "mailbox": mailbox_metadata(conn),
+                                "mailbox": mailbox_metadata(conn, admin_secrets=gw.secrets),
                                 "oauth": self.oauth.status(conn.oauth_ref) if conn.oauth_ref else None,
                                 "catalog_sync": self.store.catalog_updates.get(conn.id),
                                 "available_tools": [{**t, "access": tool_access(conn, ToolCfg.model_validate(t))} for t in catalog_additions(conn, gw.cfg)],
@@ -655,7 +655,7 @@ class AdminController:
                                 if code >= 400:
                                     problem = {401: "connector_auth_rejected", 403: "connector_access_denied",
                                                404: "connector_endpoint_missing", 429: "connector_rate_limited"}.get(code, "connector_http_error")
-                            elif kind_of(conn) == "imap" and conn.env.get("SMTP_HOST", "smtp.mail.me.com" if conn.env.get("IMAP_HOST", "imap.mail.me.com").lower() == "imap.mail.me.com" else ""):
+                            elif kind_of(conn) == "imap" and mailbox_metadata(conn, admin_secrets=values)["smtp_configured"]:
                                 result = await client.call_tool("check_smtp", {})
                                 if result.is_error:
                                     problem = probe_error("imap", result)

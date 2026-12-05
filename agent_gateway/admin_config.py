@@ -231,7 +231,7 @@ def smtp_identity(env):
     return sender, env.get("SMTP_USERNAME") or (sender if icloud else username)
 
 
-def mailbox_metadata(conn):
+def mailbox_metadata(conn, *, admin_secrets=None):
     kind = kind_of(conn)
     if kind not in ("imap", "gmail"):
         return {}
@@ -242,16 +242,21 @@ def mailbox_metadata(conn):
         icloud = conn.env.get("IMAP_HOST", "imap.mail.me.com").lower() == "imap.mail.me.com"
         default_address = username + "@icloud.com" if icloud and username and "@" not in username else username
         primary = primary or email_address(default_address)
-        sender, login = smtp_identity(conn.env)
-        result["smtp_configured"] = bool(conn.env.get("SMTP_HOST", "smtp.mail.me.com" if icloud else "") or "SMTP_HOST" in conn.secret_env)
-        if result["smtp_configured"]:
-            overridden = set(conn.secret_env) & {"IMAP_USERNAME", "IMAP_HOST", "SMTP_USERNAME", "SMTP_SENDER"}
-            if not overridden:
-                result.update(sender_email=sender, smtp_username=login)
-            else:
-                result["smtp_identity_overridden"] = True
-        elif sender and sender != primary:
+        sender = email_address(conn.env.get("SMTP_SENDER"))
+        if sender and sender != primary:
             result["sender_email"] = sender
+        if admin_secrets is not None:
+            env = {**conn.env, **{key: admin_secrets[ref] for key, ref in conn.secret_env.items()
+                                 if key in {"IMAP_HOST", "SMTP_HOST"}}}
+            icloud = env.get("IMAP_HOST", "imap.mail.me.com").lower() == "imap.mail.me.com"
+            result["smtp_configured"] = bool(env.get("SMTP_HOST", "smtp.mail.me.com" if icloud else ""))
+            if result["smtp_configured"]:
+                overridden = set(conn.secret_env) & {"IMAP_USERNAME", "IMAP_HOST", "SMTP_USERNAME", "SMTP_SENDER"}
+                if not overridden:
+                    sender, login = smtp_identity(env)
+                    result.update(sender_email=sender, smtp_username=login)
+                else:
+                    result["smtp_identity_overridden"] = True
     seen = {primary.casefold()} if primary else set()
     aliases = []
     for alias in conn.mailbox_aliases:

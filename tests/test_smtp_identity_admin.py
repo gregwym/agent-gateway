@@ -26,7 +26,7 @@ def test_smtp_edit_keeps_login_when_only_from_changes(existing, overridden):
                                 "settings": {"username": "greg", "smtp_host": "smtp.mail.me.com", "smtp_sender": "new@icloud.com"},
                                 "credentials": {} if existing else {"password": "fake-password"}},
                                cfg, {"password": "fake-password", "protected_login": "kept@icloud.com", "protected_sender": "old@icloud.com"})
-    metadata = mailbox_metadata(edited)
+    metadata = mailbox_metadata(edited, admin_secrets={})
     if overridden:
         assert "SMTP_USERNAME" not in edited.env
         if overridden == "login":
