@@ -168,6 +168,18 @@ class ApprovalDispatcher:
         result = self.results.get(request_id) if row["revision"] == gw.configuration_revision else None
         return result[2] if result else None
 
+    def mail_view(self, shown):
+        from .config import is_mail_send
+        from .mail_send import receipt
+        request_id = shown["id"]
+        row = self.store.dispatch_status(request_id)
+        gw = self.runtime.gateway
+        route = gw.routes.get(shown["tool"]) if row else None
+        if route is None or not is_mail_send(route.conn, route.tool):
+            return {}
+        result = self.result_for(gw, request_id, row)
+        return {"mail_send": True, "mail_receipt": receipt(result) if result else None}
+
     @staticmethod
     def _phase(row):
         status, outcome = row["status"], row["outcome"]

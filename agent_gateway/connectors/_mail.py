@@ -17,7 +17,7 @@ from ._base import ConnectorError, result
 
 # Delivered-To and the original To are what tell an Apple "Hide My Email" or
 # "Sign in with Apple" relay address apart from the mailbox's own address.
-HEADERS = ("From", "To", "Cc", "Reply-To", "Delivered-To", "Subject", "Date", "Message-ID")
+HEADERS = ("From", "To", "Cc", "Reply-To", "Delivered-To", "Subject", "Date", "Message-ID", "In-Reply-To", "References")
 _IMAGES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 _TEXTUAL = ("application/json", "application/xml", "application/x-ndjson")
 

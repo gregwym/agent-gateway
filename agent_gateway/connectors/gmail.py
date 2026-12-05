@@ -9,7 +9,6 @@ from __future__ import annotations
 import base64
 import sys
 import time
-from email.message import EmailMessage
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -17,10 +16,9 @@ import httpx2
 
 from ..gmail_scopes import SCOPES, can_organize, can_send, scope_error
 from ..mail_address import email_address
-from . import _gmail_ops, _mail
+from . import _gmail_ops, _mail, _mail_send
 from ._base import ConnectorError, CredentialGate, Tool, integer, plain, result, serve, setting, string
 from ._mail_scope import ARGUMENT, check_labels, denied, exposed_labels
-from ._smtp import address
 
 _REVOKED = (
     "Google no longer accepts this account's authorisation: it expired or was revoked. "
@@ -147,26 +145,17 @@ class Gmail:
     def send(self, args: dict[str, Any]) -> dict[str, Any]:
         if not self.can_send:
             raise ConnectorError("Sending was not authorized for this Gmail connector.")
-        recipients = {key: [address(value) for value in args.get(key, [])] for key in ("to", "cc", "bcc")}
-        if not 1 <= len({value for group in recipients.values() for value in group}) <= 50:
-            raise ConnectorError("Use between 1 and 50 recipients in total.")
         sender = email_address(self.get("profile").get("emailAddress"))
         if not sender:
             raise ConnectorError("Gmail did not provide the sender address.")
-        msg = EmailMessage()
-        msg["From"], msg["Subject"] = sender, plain(args["subject"])
-        for key, values in recipients.items():
-            if values:
-                msg[key] = ", ".join(values)
-        msg.set_content(args["text"])
-        if args.get("html"):
-            msg.add_alternative(args["html"], subtype="html")
+        msg, groups, prepared = _mail_send.message(sender, args)
+        thread = prepared.get("reply", {}).get("thread_id")
         token = self._token()
         unknown = "Gmail did not confirm the send. Check Sent before retrying."
         try:
             reply = self._http.post(
                 f"{self._api}/gmail/v1/users/me/messages/send",
-                json={"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")},
+                json={"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii"), **({"threadId": thread} if thread else {})},
                 headers={"Authorization": f"Bearer {token}"},
             )
         except httpx2.TransportError:
@@ -177,7 +166,10 @@ class Gmail:
             raise ConnectorError(f"Gmail refused to send the message (HTTP {reply.status_code}).", "gmail_send_rejected")
         try:
             body = reply.json()
-            return {"id": _message_id(body["id"]), "status": "accepted"}
+            return {"id": _message_id(body["id"]), "status": "accepted", "from": sender,
+                    **({"thread_id": str(body["threadId"])} if body.get("threadId") else {}),
+                    **({"in_reply_to": prepared["reply"]["message_id"]} if thread else {}),
+                    "sent_copy": {"status": "confirmed" if "SENT" in body.get("labelIds", []) else "unconfirmed"}}
         except (KeyError, TypeError, ValueError, ConnectorError):
             raise ConnectorError(unknown, "gmail_send_outcome_unknown") from None
 
@@ -306,20 +298,35 @@ def build_tools(gmail: Gmail, max_message_bytes: int, max_attachment_bytes: int,
 
     tools.extend(_gmail_ops.tools(gmail, message_id, organize=can_organize(access)))
     if can_send(access):
-        addresses = {"type": "array", "items": string("Bare recipient email address.", 254),
-                     "maxItems": 50, "uniqueItems": True}
-        tools.append(Tool(
-            "send_message",
-            "Send an email from this Gmail account. Supports plain text and optional HTML, To/Cc/Bcc. "
-            "Accepted means Gmail accepted the request, not confirmed delivery. No attachments. "
-            "If the outcome is unknown, check Sent before retrying.",
-            lambda args: gmail.send(args),
-            {"to": {**addresses, "minItems": 1}, "cc": addresses, "bcc": addresses,
-             "subject": string("Email subject.", 998), "text": {"type": "string", "maxLength": 200000},
-             "html": {"type": "string", "maxLength": 200000}},
-            ("to", "subject", "text"), read_only=False,
-        ))
+        tools.extend([
+            Tool("send_message", "Send a new email with to, subject and text, or reply with reply_source and text. The gateway derives and binds recipients, subject and Gmail thread from the original. Accepted means submission, not delivery. Check Sent before retrying an unknown outcome. No attachments.",
+                 lambda args: gmail.send(args), _mail_send.properties("gmail"), ("text",), read_only=False),
+        ])
     return tools
+
+
+def prepare_send_tool(gmail):
+    def prepare_send(args):
+        sender = email_address(gmail.get("profile").get("emailAddress"))
+        if not sender:
+            raise ConnectorError("Gmail did not provide the sender address.")
+        source = args.get("reply_source")
+        if source is None:
+            return {"from": sender}
+        message = gmail.get(f"messages/{_message_id(source['id'])}", [("format", "metadata")] +
+                            [("metadataHeaders", h) for h in _mail.HEADERS])
+        if message.get("id") != source["id"]:
+            raise ConnectorError("The original is no longer available.", "reply_source_changed")
+        if args.get(ARGUMENT) is not None:
+            check_labels(message, args[ARGUMENT])
+        pairs = [(str(h.get("name", "")), str(h.get("value", ""))) for h in message.get("payload", {}).get("headers", [])]
+        subject = next((value for name, value in pairs if name.lower() == "subject"), "")
+        original = _mail.parse(("Subject: " + subject + "\r\n\r\n").encode("utf-8"))
+        return _mail_send.reply(sender, source, _mail.headers_from_pairs(pairs),
+                                original_subject=str(original.get("Subject", "")), thread_id=str(message.get("threadId", "")))
+
+    return Tool(_mail_send.PREPARE, "For the gateway only: prepare the current sender and original reply thread. Not offered to Agents.",
+                prepare_send, {"reply_source": _mail_send.source_schema("gmail")})
 
 
 def _message_id(value: Any) -> str:
@@ -363,7 +370,7 @@ def main() -> None:
             max_message_bytes=int(setting("GMAIL_MAX_MESSAGE_BYTES", "40000000")),
             max_attachment_bytes=int(setting("GMAIL_MAX_ATTACHMENT_BYTES", "5000000")),
             access=access,
-        ) + [_gmail_ops.preview_tool(gmail, string("Message id.", 32, _ID))],  # served, never part of the Agent catalog
+        ) + [_gmail_ops.preview_tool(gmail, string("Message id.", 32, _ID)), *([prepare_send_tool(gmail)] if can_send(access) else [])],  # served, never part of the Agent catalog
         mail_kind="gmail",
     )
 

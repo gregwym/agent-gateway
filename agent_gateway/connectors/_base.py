@@ -138,6 +138,8 @@ def build_server(name: str, tools: list[Tool], *, mail_kind: str | None = None) 
         if tool is None:
             return text("Unknown tool.", is_error=True)
         arguments = dict(params.arguments or {})
+        from ._mail_send import ARGUMENT as SEND
+        prepared = arguments.pop(SEND, None) if mail_kind and tool.name == "send_message" else None
         scope = None
         if mail_kind:
             from ._mail_scope import ARGUMENT, TOOLS
@@ -152,6 +154,9 @@ def build_server(name: str, tools: list[Tool], *, mail_kind: str | None = None) 
             return text(f"Invalid arguments: {exc.message}"[:300], is_error=True)
         if scope is not None:
             arguments[ARGUMENT] = frozenset(scope)
+
+        if prepared is not None:
+            arguments[SEND] = prepared
 
         def call() -> Any:
             with one_at_a_time:

@@ -162,6 +162,12 @@ restart invalidates cursors. Batch operations report a result for each requested
 message, including unknown or unattempted outcomes. SMTP acceptance does not prove
 delivery. See [deployment and connector behavior](docs/deployment.md) for limits.
 
+Both mail senders use the same approval page: readable sender, To/Cc/Bcc,
+subject and body, plus the original message when replying. Use `reply_source`
+with `text` to reply; the gateway derives the reply address and thread headers,
+binds them to approval, and checks the original again before sending. Submission,
+partial refusal and unknown outcomes are shown separately from delivery and Sent.
+
 Built-in connectors save directly using the tools shipped with Gateway. Use
 **Edit settings** to change a connection's settings while keeping its tool grants.
 
