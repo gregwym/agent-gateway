@@ -242,12 +242,6 @@ def build_tools(mail: Mailbox, max_message_bytes: int, max_attachment_bytes: int
     ] + additional_tools(mail, max_message_bytes, _summary, _HEADER_FETCH) + smtp_tools(submission)
 
 
-def smtp_endpoint(env):
-    host = env.get("IMAP_HOST") or "imap.mail.me.com"
-    return (env.get("SMTP_HOST", "smtp.mail.me.com" if host.lower() == "imap.mail.me.com" else ""),
-            int(env.get("SMTP_PORT") or "587"), env.get("SMTP_SECURITY") or "starttls")
-
-
 def main() -> None:
     from ._imap_ops import preview_tool
     from ._smtp import Submission
@@ -258,7 +252,7 @@ def main() -> None:
     sender = os.environ.get("SMTP_SENDER") or (username + "@icloud.com" if icloud and "@" not in username else username)
     port = int(setting("IMAP_PORT", "993"))
     mail = Mailbox(host=host, port=port, username=username, password=password)
-    smtp_host, smtp_port, smtp_security = smtp_endpoint(os.environ)
+    smtp_host = os.environ.get("SMTP_HOST", "smtp.mail.me.com" if icloud else "")
     sent = None
     if smtp_host and os.environ.get("AGW_STATE_DIR"):
         from ._sent import SentCopies
@@ -268,7 +262,7 @@ def main() -> None:
         # AGW_STATE_DIR is this connection's private directory, given by the gateway.
         sent = SentCopies(os.environ["AGW_STATE_DIR"], f"{username}@{host}:{port}", background._connect)
         sent.start()  # also files copies left pending before a restart
-    submission = Submission(smtp_host, smtp_port, smtp_security,
+    submission = Submission(smtp_host, int(setting("SMTP_PORT", "587")), setting("SMTP_SECURITY", "starttls"),
                             os.environ.get("SMTP_USERNAME") or (sender if icloud else username), password, sender, sent=sent)
     from ._mail_events import ImapSource, from_environment
 
