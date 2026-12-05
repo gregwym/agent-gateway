@@ -839,9 +839,9 @@ function connectionSearchText(conn) {
 }
 function connectionStatus(parent, conn) {
   const remote = ['remote', 'local'].includes(conn.kind), website = conn.kind === 'web', failed = conn.test?.ok === false;
-  const [label, style] = failed ? [website ? tr('Site check failed', '网站连通性验证失败') : remote ? tr('MCP check failed', 'MCP 验证失败') : tr('Read check failed', '读取验证失败'), 'bad'] :
+  const [label, style] = failed ? [website ? tr('Site check failed', '网站连通性验证失败') : remote ? tr('MCP check failed', 'MCP 验证失败') : conn.mailbox?.smtp_configured ? tr('IMAP/SMTP check failed', 'IMAP / SMTP 验证失败') : tr('Read check failed', '读取验证失败'), 'bad'] :
     conn.oauth?.error ? [tr('Authorization error', '授权异常'), 'bad'] :
-    conn.test?.ok ? [website ? tr('Site reachable', '网站可达') : remote ? tr('MCP check passed', 'MCP 验证通过') : tr('Read check passed', '读取验证通过'), ''] :
+    conn.test?.ok ? [website ? tr('Site reachable', '网站可达') : remote ? tr('MCP check passed', 'MCP 验证通过') : conn.mailbox?.smtp_configured ? tr('IMAP and SMTP checked', 'IMAP 和 SMTP 验证通过') : tr('Read check passed', '读取验证通过'), ''] :
     website ? [tr('Session saved', '会话已保存'), ''] :
     conn.connected ? [tr('Not yet tested', '待验证'), 'warn'] : [tr('Connecting', '连接中'), 'warn'];
   el(parent, 'span', label, ('badge ' + style).trim());
@@ -892,7 +892,16 @@ function connectorDetails(id) {
     if (!conn) { box.close(); return; }
     const remote = ['remote', 'local'].includes(conn.kind);
     content.replaceChildren();
-    el(content, 'p', [serviceLabel(conn), conn.owner, conn.mailbox?.email].filter(Boolean).join(' · '), 'muted');
+    el(content, 'p', [serviceLabel(conn), conn.owner, conn.kind !== 'imap' && conn.mailbox?.email].filter(Boolean).join(' · '), 'muted');
+    if (conn.kind === 'imap') {
+      const unavailable = tr('Unavailable', '未核实');
+      el(content, 'p', tr('Mailbox lookup address: ', '检索主邮箱：') + (conn.mailbox?.email || unavailable));
+      if (conn.mailbox?.smtp_configured) {
+        el(content, 'p', tr('SMTP login: ', 'SMTP 登录名：') + (conn.mailbox.smtp_username || unavailable));
+        if (conn.mailbox.smtp_identity_overridden) el(content, 'p', tr('Protected configuration overrides this identity; verify the effective value before sending.', '身份由受保护的配置覆盖，发送前需核对生效值。'), 'muted');
+        el(content, 'p', tr('Outgoing From: ', '实际发件地址（From）：') + (conn.mailbox.sender_email || unavailable));
+      }
+    }
     if (conn.kind === 'gmail') el(content, 'p', tr('Gmail access: ', 'Gmail 权限：') + gmailAccessLabels()[conn.settings.gmail_access || 'read'], 'muted');
     if (conn.mailbox?.aliases?.length) el(content, 'p', tr('Aliases: ', '邮箱别名：') + conn.mailbox.aliases.join(', '), 'muted');
     connectionStatus(content, conn);
@@ -905,7 +914,7 @@ function connectorDetails(id) {
     }
     toolUpdateNotice(content, conn);
     const actions = el(content, 'div', undefined, 'actions');
-    if (conn.kind && !builtinKinds.has(conn.kind)) button(actions, conn.kind === 'web' ? tr('Check site reachability', '验证网站连通性') : tr('Test connection', '验证连接'), async () => {
+    if (conn.kind && !builtinKinds.has(conn.kind)) button(actions, conn.kind === 'web' ? tr('Check site reachability', '验证网站连通性') : conn.mailbox?.smtp_configured ? tr('Test IMAP and SMTP (no mail sent)', '验证 IMAP 和 SMTP（不发信）') : tr('Test connection', '验证连接'), async () => {
       try { await api('connections/test', {id}); }
       catch (error) {
         if (state) {
@@ -915,7 +924,7 @@ function connectorDetails(id) {
         return;
       }
       await refresh(); populate();
-      notify(conn.kind === 'web' ? tr('Site reachable. Sign-in was not tested.', '网站可达，未验证登录状态。') : remote ? tr('MCP check passed.', 'MCP 验证通过。') : tr('Read check passed.', '读取验证通过。'));
+      notify(conn.kind === 'web' ? tr('Site reachable. Sign-in was not tested.', '网站可达，未验证登录状态。') : remote ? tr('MCP check passed.', 'MCP 验证通过。') : conn.mailbox?.smtp_configured ? tr('IMAP and SMTP checks passed. No message was sent.', 'IMAP 和 SMTP 验证通过，未发送邮件。') : tr('Read check passed.', '读取验证通过。'));
     }, 'primary', tr('Testing connection…', '正在验证连接…'));
     if (!builtinKinds.has(conn.kind)) button(actions, tr('Rename', '改名'), () => renameConnector(conn, box));
     if (conn.kind === 'web') button(actions, tr('API description', 'API 描述'), async () => {
@@ -1419,8 +1428,8 @@ function connectorForm(existing, reauthorize = false, proposal) {
   const dynamic = el(form, 'div'); let settings = {}, credentials = {}, mailProvider;
   const labels = {username: tr('Account email / username', '账号邮箱 / 用户名'), host: tr('IMAP server', 'IMAP 服务器'), port: tr('TLS port', 'TLS 端口'),
     smtp_host: tr('SMTP server (blank disables sending)', 'SMTP 服务器（留空关闭发信）'), smtp_port: tr('SMTP port', 'SMTP 端口'),
-    smtp_security: tr('SMTP encryption', 'SMTP 加密方式'), smtp_username: tr('SMTP username (optional override)', 'SMTP 用户名（可选覆盖）'),
-    smtp_sender: tr('Sender email (defaults to account email)', '发件邮箱（默认账号邮箱）'),
+    smtp_security: tr('SMTP encryption', 'SMTP 加密方式'), smtp_username: tr('SMTP login', 'SMTP 登录名'),
+    smtp_sender: tr('Outgoing From address', '发件地址（From）'),
     url: tr('HTTPS service URL', '服务 HTTPS 地址'), timezone: tr('Time zone', '时区'), password: tr('App-specific password', 'App 专用密码'),
     token: tr('Helper bearer token', '辅助服务 Bearer Token')};
   function fields() {
@@ -1526,14 +1535,28 @@ function connectorForm(existing, reauthorize = false, proposal) {
     for (const key of spec.secrets) credentials[key] = field(dynamic, labels[key], key, '', 'password', existing ? tr('Leave blank to keep the saved value.', '留空保留已保存的值。') : '');
     if (kind.value === 'caldav') el(dynamic, 'p', tr('iCloud requires an app-specific password. Read only.', 'iCloud 使用 App 专用密码。日历连接器只提供读取操作。'), 'hint');
     if (kind.value === 'imap') {
+      if (existing) {
+        settings.smtp_username.value = existing.settings.smtp_username || existing.mailbox?.smtp_username || '';
+      }
       if (mailProvider) {
         const presets = {icloud: ['imap.mail.me.com', 'smtp.mail.me.com'], gmail: ['imap.gmail.com', 'smtp.gmail.com'], custom: ['', '']};
         const link = el(dynamic, 'a', tr('Create a Google app password', '创建 Google App 专用密码'));
         link.href = 'https://myaccount.google.com/apppasswords';
         link.target = '_blank'; link.rel = 'noopener noreferrer'; link.hidden = true;
+        let loginEdited = false;
+        const suggestLogin = () => {
+          if (loginEdited) return;
+          const user = settings.username.value.trim();
+          const icloud = settings.smtp_host.value.trim().toLowerCase() === 'smtp.mail.me.com';
+          settings.smtp_username.value = icloud && user && !user.includes('@') ? user + '@icloud.com' : user;
+        };
+        settings.smtp_username.addEventListener('input', () => { loginEdited = true; });
+        settings.username.addEventListener('input', suggestLogin);
+        settings.smtp_host.addEventListener('input', suggestLogin);
         mailProvider.addEventListener('change', () => {
           [settings.host.value, settings.smtp_host.value] = presets[mailProvider.value];
           settings.port.value = '993'; settings.smtp_port.value = '587'; settings.smtp_security.value = 'starttls';
+          suggestLogin();
           link.hidden = mailProvider.value !== 'gmail';
         });
       }

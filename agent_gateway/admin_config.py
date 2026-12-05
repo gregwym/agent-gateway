@@ -223,6 +223,14 @@ def settings_of(conn):
     return result
 
 
+def smtp_identity(env):
+    username = env.get("IMAP_USERNAME", "")
+    icloud = env.get("IMAP_HOST", "imap.mail.me.com").lower() == "imap.mail.me.com"
+    account = username + "@icloud.com" if icloud and username and "@" not in username else username
+    sender = env.get("SMTP_SENDER") or account
+    return sender, env.get("SMTP_USERNAME") or (sender if icloud else username)
+
+
 def mailbox_metadata(conn):
     kind = kind_of(conn)
     if kind not in ("imap", "gmail"):
@@ -234,8 +242,15 @@ def mailbox_metadata(conn):
         icloud = conn.env.get("IMAP_HOST", "imap.mail.me.com").lower() == "imap.mail.me.com"
         default_address = username + "@icloud.com" if icloud and username and "@" not in username else username
         primary = primary or email_address(default_address)
-        sender = email_address(conn.env.get("SMTP_SENDER"))
-        if sender and sender != primary:
+        sender, login = smtp_identity(conn.env)
+        result["smtp_configured"] = bool(conn.env.get("SMTP_HOST", "smtp.mail.me.com" if icloud else "") or "SMTP_HOST" in conn.secret_env)
+        if result["smtp_configured"]:
+            overridden = set(conn.secret_env) & {"IMAP_USERNAME", "IMAP_HOST", "SMTP_USERNAME", "SMTP_SENDER"}
+            if not overridden:
+                result.update(sender_email=sender, smtp_username=login)
+            else:
+                result["smtp_identity_overridden"] = True
+        elif sender and sender != primary:
             result["sender_email"] = sender
     seen = {primary.casefold()} if primary else set()
     aliases = []
@@ -426,7 +441,7 @@ def make_connection(body, cfg, values, *, gmail_email=None, plugins=None):
         if not port.isdecimal() or not 1 <= int(port) <= 65535 or any(c in host for c in "/@?#"):
             raise Refused("invalid_imap_server", 400)
         raw["env"] = {"IMAP_USERNAME": field("username"), "IMAP_HOST": host, "IMAP_PORT": port}
-        raw["secret_env"] = {"IMAP_PASSWORD": secret("password", "IMAP_PASSWORD")}
+        raw["secret_env"] = {**(previous.secret_env if previous else {}), "IMAP_PASSWORD": secret("password", "IMAP_PASSWORD")}
         smtp_host = settings.get("smtp_host", "smtp.mail.me.com" if host.lower() == "imap.mail.me.com" else "").strip()
         smtp_port = settings.get("smtp_port", "587").strip() or "587"
         security = settings.get("smtp_security", "starttls").strip() or "starttls"
@@ -436,6 +451,10 @@ def make_connection(body, cfg, values, *, gmail_email=None, plugins=None):
             raise Refused("smtp_invalid_security", 400)
         raw["env"].update(SMTP_HOST=smtp_host, SMTP_PORT=smtp_port, SMTP_SECURITY=security,
                           SMTP_USERNAME=settings.get("smtp_username", "").strip(), SMTP_SENDER=settings.get("smtp_sender", "").strip())
+        if smtp_host and not raw["env"]["SMTP_USERNAME"]:
+            # Preserve an edited connection's actual old fallback before From changes.
+            raw["env"]["SMTP_USERNAME"] = (smtp_identity(previous.env)[1] if previous else
+                smtp_identity({k: v for k, v in raw["env"].items() if k != "SMTP_SENDER"})[1])
         raw["mailbox_email"] = settings.get("mailbox_email", previous.mailbox_email if previous else "") or None
         if raw["mailbox_email"]:
             raw["mailbox_email"] = raw["mailbox_email"].strip() or None
@@ -452,6 +471,7 @@ def make_connection(body, cfg, values, *, gmail_email=None, plugins=None):
                 address(raw["env"]["SMTP_SENDER"])
             except ConnectorError:
                 raise Refused("smtp_invalid_address", 400) from None
+        raw["env"] = {key: value for key, value in raw["env"].items() if key not in raw["secret_env"]}
     elif kind == "caldav":
         url = field("url", "https://caldav.icloud.com")
         parts = urlsplit(url)
