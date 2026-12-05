@@ -1,4 +1,4 @@
-"""Read-only, instance-local operational metadata for an explicitly granted Agent."""
+"""Operational metadata and an opt-in temporary SMTP network check."""
 import time
 
 import anyio
@@ -15,10 +15,11 @@ from ..passkey import PasskeyApprover, _MAX_PENDING_PER_CLIENT
 def definitions():
     selectors = {key: string(f"Exact {key} ID.", 48, NAME) for key in ("connection", "client")}
     return [
-        Tool(name="inspect", description="Inspect this gateway's approval, permission and OAuth metadata. Select a connection for redacted parameter schemas. Never executes business tools or refreshes tokens.",
+        Tool(name="inspect", description="Inspect this gateway's approval, permission and OAuth metadata. Select a connection for redacted parameter schemas. smtp_network explicitly probes that saved mail connection's DNS, TCP and greeting without credentials or SMTP commands; omitted means no network probe. Never executes business tools or refreshes tokens.",
              input_schema={"type": "object", "additionalProperties": False, "properties": {
-                 **selectors, "tool": string("Exact exposed tool name; requires connection.", 64, TOOL_NAME)},
-                 "dependentRequired": {"tool": ["connection"]}},
+                 **selectors, "tool": string("Exact exposed tool name; requires connection.", 64, TOOL_NAME),
+                 "smtp_network": {"type": "boolean", "const": True}},
+                 "dependentRequired": {"tool": ["connection"], "smtp_network": ["connection"]}},
              annotations=ToolAnnotations(read_only_hint=True)),
         Tool(name="audit", description="Read the existing safe audit projection, up to 200 records, 2 MiB and 8 files. Returned timestamps describe these records, not complete history coverage.",
              input_schema={"type": "object", "additionalProperties": False, "properties": {
@@ -53,6 +54,7 @@ class DiagnosticsConnection:
         self.conn, self.provisioning = conn, provisioning
         self._client = self if provisioning is not None else None
         self.blocked = {} if provisioning is not None else {tool.upstream: "admin_required" for tool in conn.tools}
+        self._smtp_probe_lock = anyio.Lock()
 
     @property
     def gateway(self):
@@ -124,6 +126,25 @@ class DiagnosticsConnection:
         try:
             if name == "inspect":
                 value = await anyio.to_thread.run_sync(self.inspect, arguments)
+                if arguments.get("smtp_network"):
+                    from ..catalog_sync import bundled_kind
+                    from . import _smtp_probe
+                    from .imap_mail import smtp_endpoint
+                    conn = self.gateway.cfg.connection(arguments["connection"])
+                    if bundled_kind(conn) != "imap" or conn.socket is not None:
+                        value["smtp_network"] = {"status": "unsupported_execution", "complete": False}
+                    elif {"IMAP_HOST", "SMTP_HOST", "SMTP_PORT", "SMTP_SECURITY"}.intersection(conn.secret_env):
+                        value["smtp_network"] = {"status": "target_requires_secret", "complete": False}
+                    else:
+                        try:
+                            self._smtp_probe_lock.acquire_nowait()
+                        except anyio.WouldBlock:
+                            value["smtp_network"] = {"status": "busy", "complete": False}
+                        else:
+                            try:
+                                value["smtp_network"] = await anyio.to_thread.run_sync(_smtp_probe.run, smtp_endpoint(conn.env))
+                            finally:
+                                self._smtp_probe_lock.release()
             elif name == "audit":
                 gw = self.gateway
                 query = audit_history.filters(arguments)
