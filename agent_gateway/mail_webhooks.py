@@ -1,13 +1,13 @@
-"""Administrator-managed OpenBot mail notification destinations."""
+"""Administrator-managed mail notification destinations."""
 
 import re
 from uuid import uuid4
 
 from .catalog_sync import bundled_kind
+from .oauth import https_url
 from .passkey import Refused
 
 
-_OPENBOT_URL = re.compile(r"https://signal\.openbot\.run/v1/webhooks/[A-Za-z0-9_-]{1,128}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -46,14 +46,17 @@ def stage(state, cfg, body):
             or (not key or new_id != key) and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", new_id)
             or not 1 <= len(event_type) <= 200 or _CONTROL.search(event_type)
             or len(secret) > 4096 or _CONTROL.search(secret)
-            or not _OPENBOT_URL.fullmatch(url)
             or not isinstance(connections, list) or not all(isinstance(value, str) for value in connections)
             or len(connections) != len(set(connections)) or not set(connections) <= mailboxes(cfg)):
         raise Refused("mail_webhook_invalid", 400)
+    try:
+        https_url(url)
+    except Refused:
+        raise Refused("mail_webhook_invalid", 400) from None
 
     targets = state.setdefault("mail_webhooks", {})
     previous = targets.get(key)
-    if (key and previous is None) or (not key and (len(targets) >= 32 or not connections)):
+    if (key and previous is None) or (not key and len(targets) >= 32):
         raise Refused("mail_webhook_invalid", 400)
     if new_id != key and new_id in targets:
         raise Refused("mail_webhook_name_exists", 409)

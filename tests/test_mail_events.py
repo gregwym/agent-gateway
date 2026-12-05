@@ -706,8 +706,25 @@ async def test_webhook_configuration_requires_confirmation_and_reloads_both_mail
 
 
 @pytest.mark.browser
-async def test_browser_saves_one_webhook_for_two_mailboxes(tmp_path):
+async def test_browser_saves_one_webhook_for_two_mailboxes(tmp_path, monkeypatch):
+    import httpx2
+
     playwright = pytest.importorskip("playwright.async_api")
+    url = "https://receiver.example.test/events/inbox"
+    responses = iter([202, 302, None])
+    requests = []
+
+    def receive(request):
+        requests.append(request)
+        assert str(request.url) == url
+        assert json.loads(request.content)["data"] == {"test": True}
+        status = next(responses)
+        if status is None:
+            raise httpx2.ConnectError("offline", request=request)
+        return httpx2.Response(status, headers={"Location": "/redirected"} if status == 302 else {})
+
+    client = httpx2.Client
+    monkeypatch.setattr(_mail_events.httpx2, "Client", lambda **kwargs: client(transport=httpx2.MockTransport(receive), **kwargs))
     port = free_port()
     with mail_account(tmp_path / "imap", USER, PASSWORD) as account:
         config = web_config(port, STUB, "https://hooks.example.test/v1/webhooks/old")
@@ -717,7 +734,7 @@ async def test_browser_saves_one_webhook_for_two_mailboxes(tmp_path):
             async with playwright.async_playwright() as driver:
                 browser = await driver.chromium.launch()
                 try:
-                    context = await browser.new_context(locale="en-US")
+                    context = await browser.new_context(locale="en-US", viewport={"width": 390, "height": 844})
                     page = await context.new_page()
                     cdp = await context.new_cdp_session(page)
                     await cdp.send("WebAuthn.enable")
@@ -727,26 +744,43 @@ async def test_browser_saves_one_webhook_for_two_mailboxes(tmp_path):
                     await page.goto((path.parent / "admin-setup-link").read_text().strip())
                     await page.get_by_role("button", name="Create administrator passkey").click()
                     await page.get_by_role("link", name="Settings", exact=True).click()
-                    await page.get_by_role("button", name="Add OpenBot webhook").click()
-                    dialog = page.get_by_role("dialog", name="Add OpenBot webhook")
+                    await page.get_by_role("button", name="Add webhook").click()
+                    dialog = page.get_by_role("dialog", name="Add webhook")
                     await playwright.expect(dialog.get_by_text("Replace the host notification", exact=False)).to_have_count(0)
                     await dialog.get_by_label("Name", exact=True).fill("inbox-workflow")
-                    await dialog.get_by_label("Webhook URL").fill("https://signal.openbot.run/v1/webhooks/test")
+                    await dialog.get_by_label("Webhook URL").fill(url)
                     await dialog.get_by_label("Signing key").fill("browser-test-signing-key")
-                    await dialog.get_by_role("checkbox", name="gmail-a").check()
-                    await dialog.get_by_role("checkbox", name="imap-a").check()
                     await dialog.get_by_role("button", name="Save webhook").click()
-                    await playwright.expect(page.get_by_text("inbox-workflow · gmail-a, imap-a", exact=True)).to_be_visible()
+                    await playwright.expect(page.get_by_text("inbox-workflow · No mailboxes", exact=True)).to_be_visible()
+                    await page.get_by_role("button", name="Test", exact=True).click()
+                    await playwright.expect(page.get_by_role("status").filter(has_text="Test passed (HTTP 202).")).to_be_visible()
+                    fits = "document.documentElement.scrollWidth <= window.innerWidth"
+                    assert await page.evaluate(fits)
+
+                    await page.get_by_label("Interface language").select_option("zh-CN")
+                    await page.get_by_role("button", name="Save language").click()
+                    test = page.get_by_role("button", name="测试", exact=True)
+                    await test.click()
+                    await playwright.expect(page.get_by_role("status").filter(has_text="测试失败（HTTP 302）。未跟随重定向。")).to_be_visible()
+                    assert await page.evaluate(fits)
+                    await test.click()
+                    await playwright.expect(page.get_by_role("status").filter(has_text="连接失败。")).to_be_visible()
+                    assert len(requests) == 3
+                    await page.get_by_label("界面语言").select_option("en")
+                    await page.get_by_role("button", name="保存语言").click()
                     await page.get_by_role("button", name="Edit", exact=True).click()
-                    edit = page.get_by_role("dialog", name="Edit OpenBot webhook")
+                    edit = page.get_by_role("dialog", name="Edit webhook")
                     await edit.get_by_label("Name", exact=True).fill("mail-workflow")
+                    await edit.get_by_role("checkbox", name="gmail-a").check()
+                    await edit.get_by_role("checkbox", name="imap-a").check()
                     await edit.get_by_role("button", name="Save webhook").click()
                     saved_summary = "mail-workflow · gmail-a, imap-a"
                     await playwright.expect(page.get_by_text(saved_summary, exact=True)).to_be_visible()
                     await page.reload()
                     await playwright.expect(page.get_by_text(saved_summary, exact=True)).to_be_visible()
                     await page.get_by_role("button", name="Edit", exact=True).click()
-                    dialog = page.get_by_role("dialog", name="Edit OpenBot webhook")
+                    dialog = page.get_by_role("dialog", name="Edit webhook")
+                    await playwright.expect(dialog.get_by_label("Webhook URL")).to_have_value(url)
                     await playwright.expect(dialog.get_by_label("Signing key")).to_have_value("")
                     await playwright.expect(dialog.get_by_role("checkbox", name="gmail-a")).to_be_checked()
                     await playwright.expect(dialog.get_by_role("checkbox", name="imap-a")).to_be_checked()

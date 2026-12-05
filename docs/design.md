@@ -264,7 +264,7 @@ Gateway 本身不轮询。管理页「设置 → 新邮件通知」 为某条自
 多一个后台线程，每 30 秒问一次服务器「上次之后有什么新的」，有就向配置的 webhook 发一个签名请求。
 Agent 收到后再用这条连接的读取工具读信，所以凭据仍然只在 Gateway 里。
 
-- **网页配置多目标。** 管理页将 OpenBot webhook 的签名密钥和邮箱绑定存入现有的网页加密状态。每个邮箱只检查一次，
+- **网页配置多目标。** 管理页将 HTTPS webhook 的签名密钥和邮箱绑定存入现有的网页加密状态。每个邮箱只检查一次，
   每个绑定分别记录待发和重试。更换地址或解除绑定会停止使用旧绑定的待发记录。网页投递状态平行保存在
   `mail-events-web.json`。主机 YAML 的 `mail_events` 已移除。
 
@@ -292,8 +292,11 @@ Agent 收到后再用这条连接的读取工具读信，所以凭据仍然只�
 - **改名沿用账号状态。** 邮件和 Amazon Orders 的目录键使用 `service.account`，成员和连接的显示名称不参与。
   网页改名保留游标、待发事件 ID、已发送副本和 Amazon Cookie；通知中的邮箱名称使用当前连接 ID。
   Amazon Orders 连接启动时仍将旧目录搬至账号目录。切换邮箱账号仍从当时开始，旧账号的待发记录作废。
-- **请求格式**是 OpenBot 的签名 webhook：`x-openbot-timestamp`、`x-openbot-delivery-id`、
-  `x-openbot-signature: sha256=<HMAC-SHA256("<timestamp>.<delivery id>.<请求体>")>`。
+- **请求格式**为签名 JSON webhook：`x-webhook-timestamp`、`x-webhook-delivery-id`、
+  `x-webhook-signature: sha256=<HMAC-SHA256("<timestamp>.<delivery id>.<请求体>")>`。
+  所有目标同时附带值相同的 `x-openbot-*` 兼容头，现有接收方无需更换密钥或配置。没有按平台或域名选择协议的分支。
+- **单次测试。** 管理员对已保存目标用 Passkey 确认后，使用相同发送函数提交一条 `data: {"test": true}` 的合成事件。
+  使用目标已配置的事件类型，不读邮箱、不改变游标或队列、不重试。测试可触发接收方业务；页面只显示状态，不返回对端正文。
 
 没有用 Gmail 的 `users.watch` + Pub/Sub：它需要另建 Pub/Sub 主题、订阅和一份 Pub/Sub 凭据（Gmail Token 的 scope 必须恰好是
 所配置的那些，不能顺带加 Pub/Sub），而 Google 说明通知可能延迟或丢失，仍要靠 `history.list` 兜底。也没有用 IMAP IDLE：

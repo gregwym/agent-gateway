@@ -42,6 +42,29 @@ class DeliveryTarget:
     secret: str = field(repr=False)
 
 
+def post_event(http, target: DeliveryTarget, entry: dict[str, Any]) -> int | None:
+    body = json.dumps({"type": target.event_type, "occurredAt": entry["at"], "data": entry["data"]},
+                      ensure_ascii=False, separators=(",", ":")).encode()
+    stamp = str(int(time.time()))
+    signature = hmac.new(target.secret.encode(), f"{stamp}.{entry['id']}.".encode() + body, hashlib.sha256).hexdigest()
+    headers = {"content-type": "application/json"}
+    for prefix in ("x-webhook", "x-openbot"):
+        headers.update({prefix + "-timestamp": stamp, prefix + "-delivery-id": entry["id"],
+                        prefix + "-signature": "sha256=" + signature})
+    try:
+        with http.stream("POST", target.url, content=body, headers=headers) as reply:
+            return reply.status_code
+    except httpx2.HTTPError:
+        return None
+
+
+def test_event(target: DeliveryTarget):
+    entry = {"id": uuid.uuid4().hex, "at": datetime.now(timezone.utc).isoformat(), "data": {"test": True}}
+    with httpx2.Client(timeout=15, trust_env=False, follow_redirects=False) as http:
+        status = post_event(http, target, entry)
+    return {"ok": status is not None and 200 <= status < 300, "status": status}
+
+
 def from_environment(source: Callable[[], Any]) -> MailEvents | None:
     """The watcher the gateway asked for, or None.
 
@@ -200,20 +223,7 @@ class MailEvents:
         return done
 
     def _post(self, target: DeliveryTarget, entry: dict[str, Any]) -> int | None:
-        body = json.dumps({"type": target.event_type, "occurredAt": entry["at"], "data": entry["data"]},
-                          ensure_ascii=False, separators=(",", ":")).encode()
-        stamp = str(int(time.time()))  # signed afresh on every attempt: receivers check freshness
-        signature = hmac.new(target.secret.encode(), f"{stamp}.{entry['id']}.".encode() + body, hashlib.sha256).hexdigest()
-        try:
-            reply = self._http.post(target.url, content=body, headers={
-                "content-type": "application/json",
-                "x-openbot-timestamp": stamp,
-                "x-openbot-delivery-id": entry["id"],
-                "x-openbot-signature": "sha256=" + signature,
-            })
-        except httpx2.HTTPError:
-            return None
-        return reply.status_code
+        return post_event(self._http, target, entry)
 
     def _load(self) -> dict[str, Any]:
         try:
