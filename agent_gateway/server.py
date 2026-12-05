@@ -46,7 +46,9 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from . import __version__, google_confirmation
+from . import __version__, google_confirmation, mail_send
+from .connectors._base import ConnectorError
+from .connectors._mail_send import ARGUMENT as MAIL_SEND, check_mode
 from .approval import NOT_EXECUTED, ApprovalDecision, ApprovalRequest, Approver, DenyAllApprover, arguments_digest
 from .audit import Audit
 from .auth import StaticTokenVerifier, caller_of
@@ -454,6 +456,12 @@ class Gateway:
             return _error(f"Invalid arguments: {failure.message[:300]}")
 
         final_arguments = {**arguments, **route.tool.pin}
+        if is_mail_send(route.conn, route.tool):
+            try:
+                check_mode(final_arguments)
+            except ConnectorError as exc:
+                done("deny", exc.code)
+                return _error(str(exc))
         scope = route.conn.mailbox_access.get(client_id)
         upstream_arguments = final_arguments
         if route.tool.pin or route.tool.allow_values:
@@ -572,6 +580,7 @@ class Gateway:
                 "connection": route.conn.model_dump(mode="json", exclude={"tools", "mailbox_email", "mailbox_aliases"}),
                 "tool": route.tool.model_dump(mode="json"),
                 "definition": self.lock.get(route.conn.id, route.tool.upstream),
+                **({"mail_send": review["mail_send"]} if review and "mail_send" in review else {}),
             }),
         )
 
@@ -606,14 +615,21 @@ class Gateway:
         config = self.upstreams[route.conn.id]
         review = (upstream_arguments.get("_oauth_review")
                   if route.tool.upstream == PROPOSE and isinstance(config, ConfigConnection) else None)
+        if is_mail_send(route.conn, route.tool):
+            try:
+                review = await mail_send.prepare(self, who.client_id, who.principal, route, final_arguments)
+            except ConnectorError as exc:
+                done("deny", exc.code)
+                return _error(str(exc))
+            upstream_arguments = {**upstream_arguments, MAIL_SEND: review["mail_send"]}
         from .passkey import PasskeyApprover
-        if effect != "approval_required" and key is None and review is None:
+        if effect != "approval_required" and key is None and (review is None or "mail_send" in review):
             result = await self._run(route, upstream_arguments, done, "ok",
                                      allow_google_confirmation=isinstance(self.approver, PasskeyApprover))
             if not isinstance(result, GoogleForm):
                 return result
             client = next(c for c in self.cfg.clients if c.id == who.client_id)
-            request = self._approval_request(client, route, final_arguments, requires_approval=False)
+            request = self._approval_request(client, route, final_arguments, requires_approval=False, review=review)
             parked = self._park_google_confirmation(route, request, result, upstream_arguments)
             if not parked.approval_id:
                 done("deny", f"approval:{parked.reason}")
@@ -626,7 +642,7 @@ class Gateway:
 
         client = next(c for c in self.cfg.clients if c.id == who.client_id)
         if effect != "approval_required":
-            request = self._approval_request(client, route, final_arguments, requires_approval=False)
+            request = self._approval_request(client, route, final_arguments, requires_approval=False, review=review)
             try:
                 job = dispatcher.store.enqueue(request, key)
             except QueueFull:
@@ -649,7 +665,7 @@ class Gateway:
         else:
             decision = await self.approver.authorize(request)
         approval = decision.approval_id
-        if review is not None and approval:
+        if review is not None and "mail_send" not in review and approval:
             config.provisioning.link_submission(upstream_arguments, approval)
         if not decision.approved:
             done("deny", f"approval:{decision.reason}", approval=approval)
@@ -661,7 +677,7 @@ class Gateway:
 
         def approved_done(decision_: str, reason: str, **extra: Any) -> None:
             nonlocal outcome
-            outcome = reason if decision_ == "error" else ("tool_error" if extra.get("is_error") else "ok")
+            outcome = reason if decision_ == "error" else (extra.get("mail_outcome") or ("tool_error" if extra.get("is_error") else "ok"))
             done(decision_, reason, approval=approval, **extra)
 
         try:
@@ -684,7 +700,7 @@ class Gateway:
         def done(decision, reason, **extra):
             nonlocal outcome
             if decision == "allow":
-                outcome = "tool_error" if extra.get("is_error") else "ok"
+                outcome = extra.get("mail_outcome") or ("tool_error" if extra.get("is_error") else "ok")
             elif decision == "error":
                 # Only a call that may change something can end with an unknown outcome; a failed read just failed.
                 uncertain = extra.get("execution_uncertain") or reason in ("upstream_timeout", "upstream_invalid_reply", "result_too_large")
@@ -713,7 +729,16 @@ class Gateway:
         if self._request_effect(client.subject, client.id, route, final_arguments, done) != ("approval_required" if locally_required else "allow"):
             done("deny", "configuration_changed")
             return None, outcome
-        request = self._approval_request(client, route, final_arguments, requires_approval=locally_required)
+        review = None
+        if is_mail_send(route.conn, route.tool):
+            try:
+                review = await mail_send.prepare(self, client.id, client.subject, route, final_arguments)
+            except ConnectorError as exc:
+                code = "mail_auth_failed" if exc.code in {"smtp_credentials_rejected", "gmail_authorization_rejected", "gmail_scope_mismatch"} else "reply_source_changed"
+                done("deny", code)
+                return _error(str(exc)), code
+            upstream_arguments = {**upstream_arguments, MAIL_SEND: review["mail_send"]}
+        request = self._approval_request(client, route, final_arguments, requires_approval=locally_required, review=review)
         binding = request.binding
         if google:
             digest = arguments_digest(upstream_arguments)
@@ -723,6 +748,9 @@ class Gateway:
                 return None, outcome
             binding = GoogleForm(google["request_state"]).continuation_binding(binding, digest)
         if binding != row["binding"]:
+            if review is not None and "mail_send" in review:
+                done("deny", "reply_source_changed")
+                return _error("The mail sender or original changed after approval. Nothing was sent."), "reply_source_changed"
             done("deny", "configuration_changed")
             return None, outcome
         result = await self._run(route, upstream_arguments, done, "approved" if approval_required else "background_completed",
@@ -753,6 +781,7 @@ class Gateway:
             done("deny", "google_confirmation_unavailable")
             return _error(NOT_EXECUTED)
 
+        mail_outcome = mail_send.outcome(result) if is_mail_send(route.conn, route.tool) else None
         payload = result.model_dump(mode="json", by_alias=True, exclude_none=True)
         payload.pop("_meta", None)
         payload = self.scrubber.data(payload)
@@ -766,7 +795,8 @@ class Gateway:
                           "Narrow the request if the tool allows it; otherwise ask the gateway administrator "
                           "to raise server.max_result_bytes.")
         clean = types.CallToolResult.model_validate(payload)
-        done("allow", ok_reason, result_bytes=size, is_error=bool(clean.is_error))
+        done("allow", ok_reason, result_bytes=size, is_error=bool(clean.is_error),
+             **({"mail_outcome": mail_outcome} if mail_outcome else {}))
         return clean
 
 
@@ -899,7 +929,7 @@ def build_app(gateway: Gateway) -> Starlette:
 
     # The approval page, if there is one. It is reached by people, not by agents: it takes no
     # bearer token, and nothing on it changes anything without a passkey.
-    approval_routes = gateway.approver.http_routes(dispatcher.notify) if passkeys else []
+    approval_routes = gateway.approver.http_routes(dispatcher.notify, dispatcher.mail_view) if passkeys else []
 
     app = Starlette(
         routes=[

@@ -241,6 +241,7 @@ class FakeGoogle:
         self.requests: list[tuple[str, str]] = []
         self.token_requests = 0
         self.sent: list[bytes] = []
+        self.sent_requests: list[dict] = []
         self.send_status = 200
         self.change_status = 200
         self.labels = [{"id": "INBOX", "name": "INBOX", "type": "system"},
@@ -413,6 +414,7 @@ class FakeGoogle:
         if account is None or not {self.SEND, self.MODIFY}.intersection(account["scope"].split()):
             return JSONResponse({}, 403)
         body = await request.json()
+        self.sent_requests.append(body)
         self.sent.append(base64.urlsafe_b64decode(body["raw"]))
         return JSONResponse({"id": "18c0f1"}, self.send_status)
 

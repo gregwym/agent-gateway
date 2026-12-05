@@ -363,7 +363,8 @@ async def test_gmail_send_uses_the_mailbox_and_never_retries_an_uncertain_submis
             assert send.annotations.read_only_hint is False
             args = {"to": ["to@example.test"], "bcc": ["bcc@example.test"], "subject": "模拟邮件", "text": "Only the fake provider sees this."}
             reply = await ask(client, 'send_message', **args)
-            assert json.loads(text_of(reply)) == {"id": "18c0f1", "status": "accepted"}
+            assert json.loads(text_of(reply)) == {"id": "18c0f1", "status": "accepted",
+                                                   "from": "mailbox@example.test", "sent_copy": {"status": "unconfirmed"}}
             sent = BytesParser(policy=policy.default).parsebytes(google.sent[0])
             assert str(sent["From"]) == "mailbox@example.test"
             assert str(sent["Bcc"]) == "bcc@example.test"

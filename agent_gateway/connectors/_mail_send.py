@@ -1,0 +1,117 @@
+"""Shared mail content and reply headers; transport identity stays with the connector."""
+import re
+from email.errors import HeaderParseError
+from email.headerregistry import Address
+from email.message import EmailMessage
+from email.parser import Parser
+from email import policy
+
+from ._base import ConnectorError, integer, plain, string
+
+PREPARE = "prepare_mail_send"
+ARGUMENT = "_gateway_mail_send"
+
+
+def address(value):
+    try:
+        plain(value)
+        parsed = Address(addr_spec=value)
+        if not value.isascii() or not parsed.username or not parsed.domain or parsed.addr_spec != value:
+            raise ValueError
+    except (ValueError, IndexError, HeaderParseError):
+        raise ConnectorError("Use a bare email address such as name@example.com, without a display name.", "smtp_invalid_address") from None
+    return value
+
+
+def source_schema(kind):
+    fields = {"message_id": string("Original RFC Message-ID from get_message.", 998)}
+    if kind == "imap":
+        fields.update(mailbox=string("Original mailbox. Default: INBOX."),
+                      uid=integer("Original message UID.", 1, 4_294_967_295),
+                      uidvalidity=integer("Original mailbox UIDVALIDITY.", 1, 4_294_967_295))
+        required = ["uid", "uidvalidity", "message_id"]
+    else:
+        fields["id"] = string("Original Gmail message id.", 32, r"^[0-9a-fA-F]{1,32}$")
+        required = ["id", "message_id"]
+    return {"type": "object", "properties": fields, "required": required, "additionalProperties": False}
+
+
+def properties(kind):
+    addresses = {"type": "array", "items": string("Bare recipient email address.", 254),
+                 "maxItems": 50, "uniqueItems": True}
+    return {"to": {**addresses, "minItems": 1}, "cc": addresses, "bcc": addresses,
+            "subject": string("Subject for a new message; omitted for a reply.", 998),
+            "text": {"type": "string", "maxLength": 200000},
+            "html": {"type": "string", "maxLength": 200000}, "reply_source": source_schema(kind)}
+
+
+def check_mode(args):
+    reply = "reply_source" in args
+    if reply and ("to" in args or "subject" in args) or not reply and ("to" not in args or "subject" not in args):
+        raise ConnectorError("Use to, subject and text for a new message, or reply_source and text for a reply. Reply recipients and subject come from the original.", "mail_invalid_mode")
+    return reply
+
+
+def new(sender, args):
+    return {"mode": "new", "from": address(sender), "to": [address(v) for v in args["to"]],
+            "subject": plain(args["subject"])}
+
+
+def reply(sender, source, headers, *, thread_id=None):
+    message_id = headers.get("message_id", "")
+    if message_id != source["message_id"] or not re.fullmatch(r"<[^<>\s]+@[^<>\s]+>", message_id):
+        raise ConnectorError("The original Message-ID changed or cannot be used for a reply.", "reply_source_changed")
+    field = "reply_to" if "reply_to" in headers else "from"
+    value = plain(headers.get(field, ""))
+    parsed = Parser(policy=policy.default).parsestr("To: " + value + "\n\n")["To"]
+    if not parsed or parsed.defects or len(parsed.addresses) != 1:
+        raise ConnectorError("The original Reply-To or From must contain one valid address.", "mail_reply_address_invalid")
+    recipient = address(parsed.addresses[0].addr_spec)
+    references = headers.get("references", "").split()
+    if any(not re.fullmatch(r"<[^<>\s]+@[^<>\s]+>", item) for item in references):
+        raise ConnectorError("The original References header cannot be used for a reply.", "mail_reply_headers_invalid")
+    if not references or references[-1] != message_id:
+        references.append(message_id)
+    reference = " ".join(references)
+    subject = plain(headers.get("subject", ""))
+    if len(subject) > 998 or len(reference) > 998:
+        raise ConnectorError("The original reply headers exceed the supported length.", "mail_reply_headers_invalid")
+    original = {**source, "message_id": message_id, "in_reply_to": message_id, "references": reference,
+                "from": headers.get("from", ""), "subject": subject, "date": headers.get("date", ""),
+                "recipient_source": "Reply-To" if field == "reply_to" else "From"}
+    if thread_id is not None:
+        if not re.fullmatch(r"[0-9a-fA-F]{1,32}", thread_id):
+            raise ConnectorError("Gmail did not provide the original thread id.", "mail_reply_headers_invalid")
+        original["thread_id"] = thread_id
+    return {"mode": "reply", "from": address(sender), "to": [recipient], "subject": subject, "reply": original}
+
+
+def message(sender, args):
+    replying = check_mode(args)
+    prepared = args.get(ARGUMENT)
+    if replying:
+        if not isinstance(prepared, dict) or prepared.get("mode") != "reply":
+            raise ConnectorError("Replies must be prepared and bound by the gateway.", "mail_reply_not_prepared")
+    else:
+        current = new(sender, args)
+        if prepared is not None and prepared != current:
+            raise ConnectorError("The sender changed after the request was prepared.", "reply_source_changed")
+        prepared = current
+    if prepared["from"] != address(sender):
+        raise ConnectorError("The sender changed after the request was prepared.", "reply_source_changed")
+    groups = {key: [address(v) for v in (prepared["to"] if key == "to" else args.get(key, []))]
+              for key in ("to", "cc", "bcc")}
+    if not 1 <= len({v for values in groups.values() for v in values}) <= 50:
+        raise ConnectorError("Use between 1 and 50 recipients in total.", "smtp_recipient_limit")
+    msg = EmailMessage()
+    msg["From"], msg["Subject"] = sender, plain(prepared["subject"])
+    for key, values in groups.items():
+        if values:
+            msg[key] = ", ".join(values)
+    if replying:
+        original = prepared["reply"]
+        msg["In-Reply-To"], msg["References"] = plain(original["in_reply_to"]), plain(original["references"])
+    msg.set_content(args["text"])
+    if args.get("html"):
+        msg.add_alternative(args["html"], subtype="html")
+    return msg, groups, prepared

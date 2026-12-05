@@ -177,6 +177,83 @@ function row(list, label, value) {
   el(list, 'dd', String(value));
 }
 
+const mailLabel = (en, zh) => ZH ? zh : en;
+const mailOutcomes = {
+  ok: ['Accepted by the mail server. Delivery is unconfirmed.', '邮件服务器已受理，尚未确认送达。'],
+  mail_partial: ['Some recipients were refused.', '部分收件人被拒收。'],
+  mail_rejected: ['The mail server refused the submission.', '邮件服务器拒绝了此次发送。'],
+  mail_not_sent: ['Confirmed unsent.', '已确认未发出。'],
+  mail_auth_failed: ['Check the account login or authorization.', '请检查邮箱登录或授权。'],
+  reply_source_changed: ['Sending stopped because the original message or sender identity changed.', '原信或发件身份已变化，已停止发送。'],
+  execution_unknown: ['Outcome unknown. Check Sent before trying again.', '发信结果未知，请先查“已发送”，避免重复发送。'],
+};
+
+function mailDetails(parent, label, value) {
+  const details = el(parent, 'details');
+  el(details, 'summary', label);
+  el(details, 'pre', value);
+}
+
+function showMailDraft(draft, args) {
+  const reply = draft.reply;
+  if (reply) {
+    const original = el(app, 'section', undefined, 'card mail');
+    el(original, 'h2', mailLabel('Original message', '回复的原邮件'));
+    const fields = el(original, 'dl');
+    row(fields, mailLabel('From', '原发件人'), reply.from);
+    row(fields, mailLabel('Subject', '原主题'), reply.subject || t('no_subject'));
+    row(fields, mailLabel('Date', '日期'), reply.date);
+    row(fields, mailLabel('Reply address source', '回复地址来源'), reply.recipient_source);
+  }
+  const card = el(app, 'section', undefined, 'card mail');
+  el(card, 'h2', draft.mode === 'reply' ? mailLabel('Your reply', '将发送的回复') : mailLabel('New message', '将发送的邮件'));
+  const fields = el(card, 'dl');
+  row(fields, mailLabel('From', '发件人'), draft.from);
+  for (const [label, addresses] of [['To', draft.to], ['Cc', args.cc], ['Bcc', args.bcc]]) {
+    if (addresses?.length) row(fields, label, addresses.join('\n'));
+  }
+  if (args.bcc?.length) el(card, 'p', mailLabel('Other recipients cannot see the Bcc list.', '其他收件人看不到密送（Bcc）名单。'), 'muted');
+  const subject = el(card, 'dl');
+  row(subject, mailLabel('Subject', '主题'), draft.subject || t('no_subject'));
+  if (args.text) {
+    el(card, 'h2', mailLabel('Message body', '正文'));
+    el(card, 'div', args.text, 'mail-body');
+  }
+  if (args.html) mailDetails(card, mailLabel('Also contains HTML (source only)', '另含 HTML 版本（仅显示源码）'), args.html);
+  mailDetails(card, mailLabel('Exact arguments', '原始参数'), JSON.stringify(args, null, 2));
+}
+
+function showMailReceipt(receipt) {
+  const card = el(app, 'section', undefined, 'card mail');
+  el(card, 'h2', mailLabel('Submission details', '提交详情'));
+  if (!receipt) el(card, 'p', mailLabel('No detailed receipt was returned, or it has expired.', '未返回详细回执，或回执已过期。'), 'muted');
+  const fields = el(card, 'dl');
+  if (receipt) {
+    row(fields, mailLabel('From', '发件人'), receipt.from);
+    row(fields, 'Message-ID', receipt.message_id);
+    row(fields, mailLabel('Message ID', '邮件 ID'), receipt.id);
+    row(fields, mailLabel('Thread ID', '会话 ID'), receipt.thread_id);
+  }
+  const copy = {pending: ['Pending confirmation', '待确认'], confirmed: ['Confirmed', '已确认'],
+    skipped: ['Check skipped', '未检查'], unconfirmed: ['Unconfirmed', '未核实']};
+  row(fields, mailLabel('Sent copy', '已发送副本'), mailLabel(...(copy[receipt?.sent_copy?.status] || copy.unconfirmed)));
+  const statuses = {accepted: ['Accepted', '已受理'], rejected: ['Refused', '已拒收'], failed: ['Failed', '失败'], unknown: ['Unknown', '未知']};
+  if (receipt?.sent_copy?.status === 'pending') el(card, 'p', mailLabel(
+    'Sent filing starts after about two minutes. Never resend because this copy is pending.',
+    '约两分钟后开始核对并补存“已发送”副本，请勿因副本待存而重新发信。'), 'muted');
+  el(card, 'p', t('no_arguments'), 'muted');
+  if (receipt?.results?.length) {
+    el(card, 'h2', mailLabel('Recipients', '各收件人结果'));
+    const list = el(card, 'ul', undefined, 'messages');
+    for (const result of receipt.results) {
+      const item = el(list, 'li');
+      el(item, 'div', result.recipient);
+      const status = mailLabel(...(statuses[result.status] || statuses.unknown));
+      el(item, 'div', [status, result.smtp_code, result.enhanced_status].filter(Boolean).join(' · '), 'muted');
+    }
+  }
+}
+
 function showRequest(request) {
   clearTimeout(requestTimer);
   redraw = () => showRequest(request);
@@ -190,13 +267,17 @@ function showRequest(request) {
       : request.outcome === 'execution_unknown' ? 'execution_unknown' : request.outcome === 'configuration_changed' ? 'cancelled'
       : request.outcome === 'google_denied' ? 'denied' : 'failed')
     : request.status;
+  const mail = request.mail_send || request.preview?.mail_send || request.mail_receipt;
   const google = request.preview?.google_confirmation === true;
-  el(app, 'h1', t(google && status === 'approved' ? 'title_decision_submitted' : 'title_' + status));
+  const mailTitle = mail && (status === 'pending'
+    ? (request.preview?.mail_send?.mode === 'reply' ? mailLabel('Request to reply', '请求回复邮件') : mailLabel('Request to send mail', '请求发送邮件'))
+    : mailOutcomes[request.outcome]?.[ZH ? 1 : 0]);
+  el(app, 'h1', mailTitle || t(google && status === 'approved' ? 'title_decision_submitted' : 'title_' + status));
   const hint = status === 'pending' ? (google ? 'google_pending' : 'hint_pending')
     : status === 'approved' ? (google ? 'google_submitted' : 'hint_approved')
     : status === 'running' ? 'hint_running' : status === 'execution_unknown' ? 'hint_unknown'
     : ['succeeded', 'failed'].includes(status) ? null : 'hint_gone';
-  if (hint) el(app, 'p', t(hint), 'muted');
+  if (hint && !(mail && status === 'execution_unknown')) el(app, 'p', t(hint), 'muted');
   if (['approved', 'running'].includes(status)) {
     requestTimer = setTimeout(async () => {
       try { showRequest(await api('request/' + encodeURIComponent(request.id))); }
@@ -223,14 +304,18 @@ function showRequest(request) {
     approver_key_revoked: ['The approving passkey was revoked.', '批准此请求的通行密钥已被撤销。'],
     registration_flow_removed: ['Ask the administrator for a new registration link.', '请向管理员索取新的注册链接。'],
   };
-  row(facts, t('outcome'), outcomes[request.outcome]?.[ZH ? 1 : 0] || request.outcome);
+  const outcome = (mail && mailOutcomes[request.outcome]) || outcomes[request.outcome];
+  row(facts, t('outcome'), outcome?.[ZH ? 1 : 0] || request.outcome);
 
-  if (request.preview?.oauth_client) showOAuthClient(request.preview.oauth_client);
-  else if (request.preview && !google) showPreview(request.preview);
-
-  const content = el(app, 'div', undefined, 'card');
-  el(content, 'p', t('arguments'), 'muted');
-  el(content, 'pre', request.arguments === null ? t('no_arguments') : JSON.stringify(request.arguments, null, 2));
+  if (request.preview?.mail_send && request.arguments) showMailDraft(request.preview.mail_send, request.arguments);
+  else if (mail && request.outcome) showMailReceipt(request.mail_receipt);
+  else {
+    if (request.preview?.oauth_client) showOAuthClient(request.preview.oauth_client);
+    else if (request.preview && !google && !mail) showPreview(request.preview);
+    const content = el(app, 'div', undefined, 'card');
+    el(content, 'p', t('arguments'), 'muted');
+    el(content, 'pre', request.arguments === null ? t('no_arguments') : JSON.stringify(request.arguments, null, 2));
+  }
 
   const actions = el(app, 'div', undefined, 'actions');
   const decide = (action) => async () => showRequest((await passkey(action, request.id)).request);

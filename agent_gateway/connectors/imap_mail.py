@@ -30,7 +30,7 @@ from typing import Any, TypeVar
 from imapclient import IMAPClient
 from imapclient.exceptions import LoginError
 
-from . import _mail
+from . import _mail, _mail_send
 from ._base import DATE, ConnectorError, CredentialGate, Tool, integer, plain, result, serve, setting, string
 
 T = TypeVar("T")
@@ -150,11 +150,11 @@ def build_tools(mail: Mailbox, max_message_bytes: int, max_attachment_bytes: int
         ascii_only = all(not isinstance(item, str) or item.isascii() for item in criteria)
 
         def run(client: IMAPClient) -> tuple[int, list[dict[str, Any]]]:
-            client.select_folder(mailbox, readonly=True)
+            info = client.select_folder(mailbox, readonly=True)
             found = client.search(criteria or ["ALL"], charset=None if ascii_only else "UTF-8")
             newest = sorted(found, reverse=True)[:limit]
             fetched = client.fetch(newest, ["FLAGS", "RFC822.SIZE", _HEADER_FETCH]) if newest else {}
-            return len(found), [_summary(mailbox, uid, fetched[uid]) for uid in newest if uid in fetched]
+            return len(found), [{**_summary(mailbox, uid, fetched[uid]), "uidvalidity": int(info[b"UIDVALIDITY"])} for uid in newest if uid in fetched]
 
         total, messages = mail.run(run)
         return {"mailbox": mailbox, "matches": total, "returned": len(messages), "messages": messages}
@@ -164,12 +164,13 @@ def build_tools(mail: Mailbox, max_message_bytes: int, max_attachment_bytes: int
         check_source(args, args.get(ARGUMENT))
 
         def run(client: IMAPClient) -> tuple[dict[bytes, Any], bytes]:
-            client.select_folder(mailbox, readonly=True)
+            info = client.select_folder(mailbox, readonly=True)
             about = client.fetch([uid], ["FLAGS", "RFC822.SIZE"]).get(uid)
             if about is None:
                 raise ConnectorError("No such message.")
             if about.get(b"RFC822.SIZE", 0) > max_message_bytes:
                 raise ConnectorError(f"The message is larger than the limit of {max_message_bytes} bytes.")
+            about[b"UIDVALIDITY"] = int(info[b"UIDVALIDITY"])
             return about, client.fetch([uid], ["BODY.PEEK[]"])[uid][b"BODY[]"]
 
         about, raw = mail.run(run)
@@ -181,6 +182,7 @@ def build_tools(mail: Mailbox, max_message_bytes: int, max_attachment_bytes: int
         offset, max_chars = args.get("offset", 0), args.get("max_chars", 20_000)
         summary = {
             **_summary(mailbox, uid, about, message),
+            "uidvalidity": about[b"UIDVALIDITY"],
             **_mail.page(text, offset, max_chars),
             "attachments": _mail.attachments(message),
         }
@@ -242,6 +244,33 @@ def build_tools(mail: Mailbox, max_message_bytes: int, max_attachment_bytes: int
     ] + additional_tools(mail, max_message_bytes, _summary, _HEADER_FETCH) + smtp_tools(submission)
 
 
+def prepare_send_tool(mail, submission):
+    from ._mail_scope import ARGUMENT, check_source
+
+    def prepare_send(args):
+        source = args.get("reply_source")
+        if source is None:
+            return {"from": _mail_send.address(submission.sender)}
+        from ._imap_ops import select
+        scoped = {**source, **({ARGUMENT: args[ARGUMENT]} if ARGUMENT in args else {})}
+        check_source(scoped, args.get(ARGUMENT))
+        mailbox = source.get("mailbox", "INBOX")
+
+        def read(client):
+            select(client, mailbox, source["uidvalidity"])
+            fetched = client.fetch([source["uid"]], [_HEADER_FETCH]).get(source["uid"], {})
+            raw = next((v for k, v in fetched.items() if k.startswith(b"BODY[HEADER.FIELDS")), None)
+            if not isinstance(raw, bytes):
+                raise ConnectorError("The original is no longer available.", "reply_source_changed")
+            return _mail.headers(_mail.parse(raw))
+
+        original = {**source, "mailbox": mailbox}
+        return _mail_send.reply(submission.sender, original, mail.run(read))
+
+    return Tool(_mail_send.PREPARE, "For the gateway only: prepare sender and original reply headers. Not offered to Agents.",
+                prepare_send, {"reply_source": _mail_send.source_schema("imap")})
+
+
 def main() -> None:
     from ._imap_ops import preview_tool
     from ._smtp import Submission
@@ -277,7 +306,7 @@ def main() -> None:
             max_message_bytes=int(setting("IMAP_MAX_MESSAGE_BYTES", "40000000")),
             max_attachment_bytes=int(setting("IMAP_MAX_ATTACHMENT_BYTES", "5000000")),
             submission=submission,
-        ) + [preview_tool(mail)],  # served, but outside build_tools: never part of the Agent catalog
+        ) + [preview_tool(mail), prepare_send_tool(mail, submission)],  # served, but outside build_tools: never part of the Agent catalog
         mail_kind="imap",
     )
 

@@ -1,5 +1,6 @@
 """Pass the gateway's mailbox allowance to the bundled connector, never to the Agent."""
 from ._base import ConnectorError
+from ._mail_send import PREPARE
 
 ARGUMENT = "_gateway_mail_scope"
 # The gateway's own tool for its approval page. No catalog entry names it, so no Agent tool maps to it.
@@ -7,11 +8,11 @@ PREVIEW = "preview_messages"
 TOOLS = {
     "imap": frozenset({
         "list_mailboxes", "search_messages", "list_messages", "get_message", "get_messages", "get_attachment",
-        "set_message_state", "move_messages", "archive_messages", "trash_messages", PREVIEW,
+        "set_message_state", "move_messages", "archive_messages", "trash_messages", PREVIEW, PREPARE,
     }),
     "gmail": frozenset({
         "list_labels", "search_messages", "get_message", "get_attachment", "set_message_state", "set_message_labels",
-        "move_messages", "archive_messages", "trash_messages", "restore_messages", PREVIEW,
+        "move_messages", "archive_messages", "trash_messages", "restore_messages", PREVIEW, PREPARE,
     }),
 }
 

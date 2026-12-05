@@ -492,7 +492,7 @@ class PasskeyApprover(RequestStore):
 
     # -- HTTP ---------------------------------------------------------------------
 
-    def http_routes(self, notify=lambda: None) -> list[BaseRoute]:
+    def http_routes(self, notify=lambda: None, mail_view=lambda _: {}) -> list[BaseRoute]:
         async def page(request: Request) -> Response:
             return _static("approve.html", "text/html; charset=utf-8")
 
@@ -503,7 +503,11 @@ class PasskeyApprover(RequestStore):
             return _static("approve.css", "text/css; charset=utf-8")
 
         async def view(request: Request) -> Response:
-            return self._answer(lambda: self.view(request.path_params["request_id"]))
+            def details():
+                shown = self.view(request.path_params["request_id"])
+                shown.update(mail_view(shown))
+                return shown
+            return self._answer(details)
 
         async def begin(request: Request) -> Response:
             body = await self._body(request)

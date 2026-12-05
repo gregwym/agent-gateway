@@ -69,7 +69,7 @@ def smtp_server(path, *, implicit=False, reject_auth=False, disconnect_data=Fals
                         conn.sendall(b"250 Sender accepted\r\n")
                     elif command == b"RCPT":
                         recipients.append(arg.decode())
-                        conn.sendall(b"550 Recipient refused\r\n" if b"bad@" in arg else b"250 Recipient accepted\r\n")
+                        conn.sendall(b"550 5.1.1 Recipient refused\r\n" if b"bad@" in arg else b"250 Recipient accepted\r\n")
                     elif command == b"DATA":
                         conn.sendall(b"354 Send data\r\n")
                         chunks = []
@@ -118,12 +118,14 @@ def test_unified_smtp_tls_auth_partial_recipients_and_bcc_privacy(tmp_path, monk
             raise AssertionError("SMTP must not resolve its local hostname")
         monkeypatch.setattr(socket, "getfqdn", no_local_dns)
         sender = Submission("localhost", port, "tls" if implicit else "starttls", "account@example.test", "fake-app-password", "account@example.test")
-        assert sender.check({}) == {"smtp": "authenticated", "sent": False}
+        assert sender.check({}) == {"smtp": "authenticated", "sent": False,
+                                     "from": "account@example.test", "smtp_username": "account@example.test"}
         assert not messages and "MAIL" not in events
         result = sender.send({"to": ["ok@example.test", "bad@example.test"], "cc": ["cc@example.test"],
                               "bcc": ["private@example.test"], "subject": "中文 subject", "text": "hello\nworld", "html": "<p>hello</p>"})
         assert [r["status"] for r in result["results"]] == ["accepted", "rejected", "accepted", "accepted"]
         assert result["results"][1]["smtp_code"] == 550
+        assert result["results"][1]["enhanced_status"] == "5.1.1"
         assert len(messages) == 1
         recipients, raw = messages[0]
         parsed = email.message_from_bytes(raw)
