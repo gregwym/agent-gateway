@@ -320,7 +320,10 @@ def prepare_send_tool(gmail):
         if args.get(ARGUMENT) is not None:
             check_labels(message, args[ARGUMENT])
         pairs = [(str(h.get("name", "")), str(h.get("value", ""))) for h in message.get("payload", {}).get("headers", [])]
-        return _mail_send.reply(sender, source, _mail.headers_from_pairs(pairs), thread_id=str(message.get("threadId", "")))
+        subject = next((value for name, value in pairs if name.lower() == "subject"), "")
+        original = _mail.parse(("Subject: " + subject + "\r\n\r\n").encode("utf-8"))
+        return _mail_send.reply(sender, source, _mail.headers_from_pairs(pairs),
+                                original_subject=str(original.get("Subject", "")), thread_id=str(message.get("threadId", "")))
 
     return Tool(_mail_send.PREPARE, "For the gateway only: prepare the current sender and original reply thread. Not offered to Agents.",
                 prepare_send, {"reply_source": _mail_send.source_schema("gmail")})

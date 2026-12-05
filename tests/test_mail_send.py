@@ -23,7 +23,7 @@ from test_smtp import smtp_server
 async def local_mail(tmp_path, monkeypatch, *, provider="smtp", restriction=None, disconnect=False, direct_send=False):
     google = FakeGoogle()
     account = google.add_account(REFRESH_A, CLIENT_ID, CLIENT_SECRET, scope=f"{FakeGoogle.READONLY} {FakeGoogle.SEND}")
-    original = message("预约确认", "service@example.test", "account@example.test", "Original body",
+    original = message("Order  #123", "service@example.test", "account@example.test", "Original body",
                        Reply_To="relay-route@privaterelay.appleid.com", References="<root@example.test>")
     google.add_message(REFRESH_A, "a1", original.as_bytes())
     try:
@@ -114,15 +114,22 @@ async def test_shared_new_reply_preview_binding_and_receipt(tmp_path, monkeypatc
         assert result["structuredContent"]["status"] == "succeeded"
         assert used["arguments"] is None and used["preview"] is None
         assert used["mail_receipt"]["from"] == expected_from
+        read_args = {"mailbox": env.source["mailbox"], "uid": env.source["uid"]} if provider == "smtp" else {"id": env.source["id"]}
+        read = (await rpc(env.origin, TOKEN_A, "tools/call", {
+            "name": "mail_get_message" if provider == "smtp" else "fixture_gmail_get_message", "arguments": read_args,
+        })).json()["result"]
+        assert json.loads(read["content"][0]["text"])["message_id"] == env.source["message_id"]
         pending = await env.call({"reply_source": env.source, "text": "Reply body"})
         request_id = request_id_in(pending["content"][0]["text"])
         draft = (await env.page.view(request_id))[1]["preview"]["mail_send"]
         assert draft["to"] == ["relay-route@privaterelay.appleid.com"]
         assert draft["reply"]["recipient_source"] == "Reply-To" and draft["subject"] == str(env.original["Subject"])
+        assert draft["reply"]["subject"] == "Order  #123"
         result, used = await env.finish(pending)
         assert result["structuredContent"]["status"] == "succeeded"
         wire = env.messages[-1][1] if provider == "smtp" else env.google.sent[-1]
         parsed = BytesParser(policy=policy.default).parsebytes(wire)
+        assert str(parsed["Subject"]) == "Order  #123"
         assert parsed["In-Reply-To"] == env.source["message_id"]
         assert parsed["References"] == "<root@example.test> " + env.source["message_id"]
         if provider == "gmail":
@@ -203,4 +210,4 @@ async def test_mail_result_is_not_a_false_success_or_safe_retry(tmp_path, monkey
 def test_bad_reply_to_never_falls_back_to_from(reply_to):
     with pytest.raises(ConnectorError):
         _mail_send.reply("me@example.test", {"message_id": "<original@example.test>"},
-                         {"message_id": "<original@example.test>", "from": "fallback@example.test", "reply_to": reply_to})
+                         {"message_id": "<original@example.test>", "from": "fallback@example.test", "reply_to": reply_to}, original_subject="")

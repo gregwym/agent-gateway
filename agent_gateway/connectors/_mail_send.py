@@ -57,7 +57,7 @@ def new(sender, args):
             "subject": plain(args["subject"])}
 
 
-def reply(sender, source, headers, *, thread_id=None):
+def reply(sender, source, headers, *, original_subject, thread_id=None):
     message_id = headers.get("message_id", "")
     if message_id != source["message_id"] or not re.fullmatch(r"<[^<>\s]+@[^<>\s]+>", message_id):
         raise ConnectorError("The original Message-ID changed or cannot be used for a reply.", "reply_source_changed")
@@ -73,7 +73,7 @@ def reply(sender, source, headers, *, thread_id=None):
     if not references or references[-1] != message_id:
         references.append(message_id)
     reference = " ".join(references)
-    subject = plain(headers.get("subject", ""))
+    subject = plain(original_subject)
     if len(subject) > 998 or len(reference) > 998:
         raise ConnectorError("The original reply headers exceed the supported length.", "mail_reply_headers_invalid")
     original = {**source, "message_id": message_id, "in_reply_to": message_id, "references": reference,

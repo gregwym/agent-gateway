@@ -262,10 +262,11 @@ def prepare_send_tool(mail, submission):
             raw = next((v for k, v in fetched.items() if k.startswith(b"BODY[HEADER.FIELDS")), None)
             if not isinstance(raw, bytes):
                 raise ConnectorError("The original is no longer available.", "reply_source_changed")
-            return _mail.headers(_mail.parse(raw))
+            return _mail.parse(raw)
 
         original = {**source, "mailbox": mailbox}
-        return _mail_send.reply(submission.sender, original, mail.run(read))
+        message = mail.run(read)
+        return _mail_send.reply(submission.sender, original, _mail.headers(message), original_subject=str(message.get("Subject", "")))
 
     return Tool(_mail_send.PREPARE, "For the gateway only: prepare sender and original reply headers. Not offered to Agents.",
                 prepare_send, {"reply_source": _mail_send.source_schema("imap")})
