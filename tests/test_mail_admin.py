@@ -66,7 +66,8 @@ async def test_review_extends_existing_mail_and_preserves_original_restrictions(
 
 
 @pytest.mark.parametrize('reject_auth', [False, True])
-async def test_one_connection_checks_both_protocols_and_requires_exact_send_approval(tmp_path, reject_auth):
+@pytest.mark.parametrize('protected_host', [False, True])
+async def test_one_connection_checks_both_protocols_and_requires_exact_send_approval(tmp_path, reject_auth, protected_host):
     # Reuse the local TLS certificate for both simulated services.
     with mail_account(tmp_path / 'imap', 'account@example.test', 'fake-app-password') as account:
         with smtp_server(tmp_path / 'smtp', cert_pair=(account.cert, account.cert.parent / 'key.pem'), reject_auth=reject_auth) as (smtp_port, cert, events, messages, _):
@@ -76,9 +77,13 @@ async def test_one_connection_checks_both_protocols_and_requires_exact_send_appr
             raw['admin'] = {'owner': 'person_a', 'state': 'admin.enc'}
             conn = extended_connection(account)
             conn['env'].update(SMTP_HOST='localhost', SMTP_PORT=str(smtp_port), SMTP_SECURITY='starttls')
+            credentials = {**SECRETS, 'mail_password': account.password}
+            if protected_host:
+                credentials['smtp_host'] = conn['env'].pop('SMTP_HOST')
+                conn['secret_env']['SMTP_HOST'] = 'smtp_host'
             raw['connections'].append(conn)
             raw['policy'].append({'principals': ['person_a'], 'connection': conn['id'], 'tools': ['mail_send_message'], 'effect': 'allow'})
-            path = await prepare(tmp_path / 'gateway', raw, secrets={**SECRETS, 'mail_password': account.password})
+            path = await prepare(tmp_path / 'gateway', raw, secrets=credentials)
             async with web_gateway(tmp_path, path=path, port=port) as (gw, http, origin, path):
                 key, _ = await setup(http, origin, path)
                 tested = await http.post('/admin/api/connections/test', json={'id': conn['id']})

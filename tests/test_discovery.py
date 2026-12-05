@@ -44,11 +44,12 @@ async def test_mailbox_addresses_and_connector_rename_follow_agent_grants(tmp_pa
 
         await add_mail('inbox', 'account', 'fake-original-password', mailbox_email='primary@example.test',
                        mailbox_aliases='alias@example.test\nother@example.test\nALIAS@example.test',
-                       smtp_sender='outbound@example.test')
+                       smtp_sender='outbound@example.test', smtp_username='login@example.test')
         await add_mail('work', 'work@example.test', 'fake-work-password')
         granted = await change(http, 'permissions/connection', client='agent-a', connection='inbox', access='read')
         assert granted.status_code == 200, granted.text
         before = next(c for c in (await state(http))['connections'] if c['id'] == 'inbox')
+        assert before['mailbox']['smtp_username'] == 'login@example.test'
         async with agent(origin + '/mcp', TOKEN_A) as allowed, agent(origin + '/mcp', TOKEN_B) as denied:
             assert (await search(denied, 'connections', query='alias@example.test'))['total'] == 0
             assert (await search(allowed, 'connections', query='work@example.test'))['total'] == 0
@@ -57,6 +58,7 @@ async def test_mailbox_addresses_and_connector_rename_follow_agent_grants(tmp_pa
             assert item['email'] == 'primary@example.test'
             assert item['aliases'] == ['alias@example.test', 'other@example.test']
             assert item['sender_email'] == 'outbound@example.test'
+            assert not {'smtp_username', 'smtp_configured', 'smtp_identity_overridden'} & item.keys()
             assert (await change(http, 'connections/rename', id='inbox', name='work')).json()['error'] == 'duplicate_connector'
             assert (await change(http, 'connections/rename', id='inbox', name='Bad name')).json()['error'] == 'invalid_connector_name'
             renamed = await change(http, 'connections/rename', id='inbox', name='personal')
