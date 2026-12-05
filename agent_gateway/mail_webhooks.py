@@ -50,7 +50,7 @@ def stage(state, cfg, body):
             or len(connections) != len(set(connections)) or not set(connections) <= mailboxes(cfg)):
         raise Refused("mail_webhook_invalid", 400)
     try:
-        https_url(url)
+        https_url(url, query=True)
     except Refused:
         raise Refused("mail_webhook_invalid", 400) from None
 

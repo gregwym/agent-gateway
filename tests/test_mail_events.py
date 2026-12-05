@@ -638,7 +638,7 @@ async def test_webhook_configuration_requires_confirmation_and_reloads_both_mail
             assert "host_managed" not in current["mail_webhooks"]
             pending = await http.post("/admin/api/" + operation, json={**first, "revision": current["revision"]})
             assert pending.json()["error"] == "admin_confirmation_required"
-            invalid = await change(http, operation, **{**first, "url": first_url + "?leak=key"})
+            invalid = await change(http, operation, **{**first, "url": first_url + "#fragment"})
             assert invalid.json()["error"] == "mail_webhook_invalid"
             reply = await change(http, operation, **first)
             assert reply.status_code == 200, reply.text

@@ -19,11 +19,23 @@ pytestmark = pytest.mark.anyio
 KEY = "synthetic-webhook-test-key"
 
 
-async def test_saved_webhook_requires_confirmation_and_sends_once_over_verified_https(tmp_path, monkeypatch):
-    receiver = WebhookReceiver(KEY)
+@pytest.mark.parametrize("query", ["", "?mode=review", "?mode=review&route=a%2Fb%20c&literal=%252F&plus=a+b&empty=&dup=1&dup=2"],
+                         ids=["plain", "query", "encoded-query"])
+async def test_saved_webhook_requires_confirmation_and_sends_once_over_verified_https(tmp_path, monkeypatch, query):
+    class ExactReceiver(WebhookReceiver):
+        def __init__(self):
+            self.request_targets = []
+            super().__init__(KEY)
+
+        async def _receive(self, request):
+            self.request_targets.append(request.scope["raw_path"] +
+                                        (b"?" + request.scope["query_string"] if request.scope["query_string"] else b""))
+            return await super()._receive(request)
+
+    receiver = ExactReceiver()
     cert, key = localhost_certificate(tmp_path / "tls")
     front = TLSFront(cert, key, receiver.port)
-    url = f"https://localhost:{front.port}{receiver.PATH}"
+    url = f"https://localhost:{front.port}{receiver.PATH}{query}"
     client = httpx2.Client
     try:
         # A certificate outside the trust store must still be rejected.
@@ -39,6 +51,7 @@ async def test_saved_webhook_requires_confirmation_and_sends_once_over_verified_
                                  event_type="configured.event", secret=KEY, connections=[])
             assert reply.status_code == 200, reply.text
             before = await state(http)
+            assert before["mail_webhooks"]["targets"][0]["url"] == url
             body = {"id": "generic", "revision": before["revision"]}
             pending = await http.post("/admin/api/" + operation, json=body)
             assert pending.status_code == 403 and pending.json()["error"] == "admin_confirmation_required"
@@ -66,6 +79,7 @@ async def test_saved_webhook_requires_confirmation_and_sends_once_over_verified_
             await anyio.sleep(0.1)
             assert [status for _, status in receiver.attempts] == [202, 401, 500, 307]
             assert len({delivery for delivery, _ in receiver.attempts}) == 4
+            assert receiver.request_targets == [(receiver.PATH + query).encode()] * 4
             assert (await state(http))["revision"] == before["revision"]
             assert list(path.parent.rglob(_mail_events.WEB_STATE)) == [queue]
             assert queue.read_bytes() == queued

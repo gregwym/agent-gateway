@@ -295,6 +295,7 @@ Agent 收到后再用这条连接的读取工具读信，所以凭据仍然只�
 - **请求格式**为签名 JSON webhook：`x-webhook-timestamp`、`x-webhook-delivery-id`、
   `x-webhook-signature: sha256=<HMAC-SHA256("<timestamp>.<delivery id>.<请求体>")>`。
   所有目标同时附带值相同的 `x-openbot-*` 兼容头，现有接收方无需更换密钥或配置。没有按平台或域名选择协议的分支。
+  HTTPS 目标允许查询参数，保存和发送均保留原地址中的查询参数与编码。
 - **单次测试。** 管理员对已保存目标用 Passkey 确认后，使用相同发送函数提交一条 `data: {"test": true}` 的合成事件。
   使用目标已配置的事件类型，不读邮箱、不改变游标或队列、不重试。测试可触发接收方业务；页面只显示状态，不返回对端正文。
 
