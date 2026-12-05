@@ -187,14 +187,15 @@ async def test_mail_result_is_not_a_false_success_or_safe_retry(tmp_path, monkey
         to = ["bad@example.test"] if fault == "rejected" else ["ok@example.test", "bad@example.test"] if fault == "partial" else ["ok@example.test"]
         result, used = await env.finish(await env.call({"to": to, "subject": fault, "text": "Only local fake servers"}))
         assert result["structuredContent"]["outcome"] == expected and used["outcome"] == expected
-        assert result["structuredContent"]["status"] == ("partial" if fault == "partial" else "execution_unknown" if fault == "unknown" else "failed")
+        assert result["structuredContent"]["status"] == ("execution_unknown" if fault == "unknown" else "failed")
         if fault == "partial":
             from test_client_status import cli, token_file
             count = len(env.messages)
             watched = await cli(token_file(tmp_path), env.origin + "/mcp",
                                 result["structuredContent"]["idempotency_key"], "--wait")
             assert watched.returncode == 1
-            assert json.loads(watched.stdout)["structuredContent"]["status"] == "partial"
+            output = json.loads(watched.stdout)["structuredContent"]
+            assert output["status"] == "failed" and output["outcome"] == "mail_partial"
             assert len(env.messages) == count
 
 

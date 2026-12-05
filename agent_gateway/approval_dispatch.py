@@ -185,7 +185,6 @@ class ApprovalDispatcher:
         status, outcome = row["status"], row["outcome"]
         if status == "used":
             return ("running" if outcome is None else "succeeded" if outcome == "ok" else
-                    "partial" if outcome == "mail_partial" else
                     "execution_unknown" if outcome == "execution_unknown" else
                     "denied" if outcome == "google_denied" else
                     "cancelled" if outcome == "configuration_changed" else "failed")
@@ -194,7 +193,7 @@ class ApprovalDispatcher:
     def _status(self, gw, request_id, row, key, *, message=None, raw=False):
         status, outcome = self._phase(row), row["outcome"]
         result = self.result_for(gw, request_id, row)
-        if raw and result is not None and status in ("succeeded", "partial", "failed", "denied"):
+        if raw and result is not None and status in ("succeeded", "failed", "denied"):
             return result
         data = {"idempotency_key": key, "status": status, **({"outcome": outcome} if outcome else {})}
         message = message or f"Operation: {status}."
@@ -211,9 +210,9 @@ class ApprovalDispatcher:
                         "only the same idempotency_key (wait_seconds=0); do not resubmit the operation.")
         if status == "execution_unknown":
             message += " The operation may already have run. Verify the upstream state before taking any further action."
-        if result is None and (status in ("succeeded", "partial", "failed") or outcome == "google_denied"):
+        if result is None and (status in ("succeeded", "failed") or outcome == "google_denied"):
             message += " The original output is no longer available."
-        return response(data, message, result, error=status in ("denied", "partial", "failed", "execution_unknown")
+        return response(data, message, result, error=status in ("denied", "failed", "execution_unknown")
                         or (status in ACTIVE and row["approvers"] != "[]" and (not raw or status == "pending")))
 
     async def watch(self, request, args, *, raw=False):
