@@ -86,9 +86,9 @@ def test_the_submitted_message_is_appended_to_sent_once_after_the_delay(tmp_path
 def test_hme_reply_keeps_the_approved_login_identity_in_one_sent_copy(tmp_path, monkeypatch):
     from agent_gateway.connectors import _mail_send
 
-    source = {"message_id": "<original@example.test>"}
+    source = {"message_id": "<original@example.test>", "hide_my_email": True}
     prepared = _mail_send.reply(USER, source,
-                               {"message_id": source["message_id"], "from": "relay@privaterelay.appleid.com"},
+                               {"message_id": source["message_id"], "from": "relay@icloud.com"},
                                original_subject="HME reply")
     args = {"reply_source": source, "text": "Local HME reply", _mail_send.ARGUMENT: prepared}
     with mail(tmp_path, monkeypatch) as m:

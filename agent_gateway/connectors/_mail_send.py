@@ -24,7 +24,9 @@ def address(value):
 
 
 def source_schema(kind):
-    fields = {"message_id": string("Original RFC Message-ID from get_message.", 998)}
+    fields = {"message_id": string("Original RFC Message-ID from get_message.", 998),
+              "hide_my_email": {"type": "boolean", "default": False,
+                                "description": "Set true for a Hide My Email original. IMAP replies use the mailbox login as From; Gmail keeps its account identity. Default false."}}
     if kind == "imap":
         fields.update(mailbox=string("Original mailbox. Default: INBOX."),
                       uid=integer("Original message UID.", 1, 4_294_967_295),
