@@ -21,16 +21,17 @@ from test_smtp import smtp_server
 
 @asynccontextmanager
 async def local_mail(tmp_path, monkeypatch, *, provider="smtp", restriction=None, disconnect=False, direct_send=False,
-                     original_subject="Order  #123"):
+                     original_subject="Order  #123", reply_to="relay-route@privaterelay.appleid.com", smtp_sender=None,
+                     mailbox_login="account@example.test"):
     google = FakeGoogle()
     account = google.add_account(REFRESH_A, CLIENT_ID, CLIENT_SECRET, scope=f"{FakeGoogle.READONLY} {FakeGoogle.SEND}")
     original = message("Order  #123", "service@example.test", "account@example.test", "Original body",
-                       Reply_To="relay-route@privaterelay.appleid.com", References="<root@example.test>")
+                       Reply_To=reply_to, References="<root@example.test>")
     original = BytesParser(policy=policy.default).parsebytes(original.as_bytes().replace(
         b"Subject: Order  #123\n", b"Subject: " + original_subject.encode("utf-8") + b"\n", 1))
     google.add_message(REFRESH_A, "a1", original.as_bytes())
     try:
-        with mail_account(tmp_path / "imap", "account@example.test", "fake-app-password") as imap:
+        with mail_account(tmp_path / "imap", mailbox_login, "fake-app-password") as imap:
             fill(imap, original)
             with direct(imap) as inspect:
                 info = inspect.select_folder("INBOX", readonly=True)
@@ -44,6 +45,8 @@ async def local_mail(tmp_path, monkeypatch, *, provider="smtp", restriction=None
                 raw = approval_config(origin=origin)
                 smtp = extended_connection(imap)
                 smtp["env"].update(SMTP_HOST="localhost", SMTP_PORT=str(smtp_port), SMTP_SECURITY="starttls")
+                if smtp_sender:
+                    smtp["env"].update(SMTP_SENDER=smtp_sender, SMTP_USERNAME="account@example.test")
                 gmail = gmail_connection("gmail-fixture", "person_a", google, "gmail_token_a", "fixture")
                 gmail["env"]["GMAIL_ACCESS"] = "read_send"
                 gmail["tools"].append({"upstream": "send_message", "name": "gmail_send_message"})
@@ -213,6 +216,38 @@ async def test_mail_result_is_not_a_false_success_or_safe_retry(tmp_path, monkey
             output = json.loads(watched.stdout)["structuredContent"]
             assert output["status"] == "failed" and output["outcome"] == "mail_partial"
             assert len(env.messages) == count
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reply_to,expected_from", [
+    ("relay-route@privaterelay.appleid.com", "mailbox-login@example.test"),
+    ("relay-route@private.icloud.com", "mailbox-login@example.test"),
+    ("customer@example.test", "alias@example.test"),
+    ("relay-route@privaterelay.appleid.com.example.test", "alias@example.test"),
+])
+async def test_hme_reply_uses_mailbox_login_without_changing_ordinary_sender(tmp_path, monkeypatch, reply_to, expected_from):
+    async with local_mail(tmp_path, monkeypatch, reply_to=reply_to, smtp_sender="alias@example.test",
+                          mailbox_login="mailbox-login@example.test") as env:
+        for arguments, sender in [
+            ({"to": [reply_to], "subject": "New mail", "text": "Ordinary configured sender"}, "alias@example.test"),
+            ({"reply_source": env.source, "text": "Original message reply"}, expected_from),
+        ]:
+            pending = await env.call(arguments)
+            request_id = request_id_in(pending["content"][0]["text"])
+            draft = (await env.page.view(request_id))[1]["preview"]["mail_send"]
+            assert draft["from"] == sender
+            assert draft["to"] == [reply_to]
+            result, used = await env.finish(pending)
+            assert result["structuredContent"]["status"] == "succeeded"
+            assert used["mail_receipt"]["from"] == sender
+            parsed = BytesParser(policy=policy.default).parsebytes(env.messages[-1][1])
+            assert parsed["From"] == sender and parsed["To"] == reply_to
+            if "reply_source" in arguments:
+                assert parsed["In-Reply-To"] == env.source["message_id"]
+                assert parsed["References"] == "<root@example.test> " + env.source["message_id"]
+                assert parsed["Subject"] == "Order  #123"
+        assert env.envelopes == ["FROM:<alias@example.test>", f"FROM:<{expected_from}>"]
+        assert len(env.messages) == env.events.count("DATA") == 2
 
 
 @pytest.mark.parametrize("reply_to", ["", "one@example.test, two@example.test", "broken@@example.test"])
