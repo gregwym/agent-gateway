@@ -83,6 +83,31 @@ def test_the_submitted_message_is_appended_to_sent_once_after_the_delay(tmp_path
         assert email.message_from_bytes(saved)["Message-ID"] == result["message_id"]
 
 
+def test_hme_reply_keeps_the_approved_login_identity_in_one_sent_copy(tmp_path, monkeypatch):
+    from agent_gateway.connectors import _mail_send
+
+    source = {"message_id": "<original@example.test>", "hide_my_email": True}
+    prepared = _mail_send.reply(USER, source,
+                               {"message_id": source["message_id"], "from": "relay@icloud.com"},
+                               original_subject="HME reply")
+    args = {"reply_source": source, "text": "Local HME reply", _mail_send.ARGUMENT: prepared}
+    with mail(tmp_path, monkeypatch) as m:
+        m.submission.sender = "alias@example.test"
+        m.submission.mailbox_login = "changed@example.test"
+        with pytest.raises(ConnectorError) as failure:
+            m.submission.send(args)
+        assert failure.value.code == "reply_source_changed" and not m.messages
+        m.submission.mailbox_login = USER
+        result = m.submission.send(args)
+        assert result["from"] == USER and result["in_reply_to"] == source["message_id"]
+        m.later()
+        (saved,) = copies_of(m.account, result["message_id"])["Sent"]
+        assert saved[1] == m.messages[0][1]
+        parsed = email.message_from_bytes(saved[1])
+        assert parsed["From"] == USER and parsed["In-Reply-To"] == source["message_id"]
+        assert not m.copies.pending() and len(m.messages) == 1
+
+
 def test_a_server_that_files_sent_mail_itself_gets_no_second_copy(tmp_path, monkeypatch):
     with mail(tmp_path, monkeypatch, server_saves=True) as m:
         result = m.send()

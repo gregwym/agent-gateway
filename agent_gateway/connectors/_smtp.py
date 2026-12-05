@@ -34,9 +34,10 @@ def reply_status(code, reply):
 
 
 class Submission:
-    def __init__(self, host, port, security, username, password, sender, sent=None):
+    def __init__(self, host, port, security, username, password, sender, sent=None, *, mailbox_login=None):
         self.host, self.port, self.security = host, port, security
         self.username, self.password, self.sender = username, password, sender
+        self.mailbox_login = mailbox_login
         self.sent = sent  # a _sent.SentCopies that files the copy in Sent
         self.gate = CredentialGate("SMTP rejected the account credentials. Check the SMTP username and app-specific password in this mail connection.", code="smtp_credentials_rejected")
 
@@ -108,8 +109,14 @@ class Submission:
         smtp.close()
         return {"smtp": "authenticated", "sent": False, "from": self.sender, "smtp_username": self.username}
 
+    def sender_for(self, prepared):
+        if (self.mailbox_login and prepared and prepared.get("mode") == "reply"
+                and prepared["reply"].get("hide_my_email") is True):
+            return address(self.mailbox_login)
+        return address(self.sender)
+
     def send(self, args):
-        sender = address(self.sender)
+        sender = self.sender_for(args.get(_mail_send.ARGUMENT))
         msg, groups, prepared = _mail_send.message(sender, args)
         recipients = list(dict.fromkeys(v for values in groups.values() for v in values))
         if msg["Bcc"] is not None:
@@ -181,6 +188,6 @@ _REFUSED = "SMTP refused this recipient. Check the address and recipient mailbox
 def tools(submission):
     return [
         Tool("check_smtp", "Check TLS and authentication for this mail account's SMTP server without sending a message.", submission.check),
-        Tool("send_message", "Send a new email with to, subject and text, or reply with reply_source and text. The gateway derives and binds reply recipients and thread headers from the original. Accepted means server submission, not delivery. Never resend because a Sent copy is pending or the outcome is unknown. No attachments.", submission.send,
+        Tool("send_message", "Send a new email with to, subject and text, or reply with reply_source and text. Set reply_source.hide_my_email=true for Hide My Email replies to use the mailbox login as From. The gateway derives and binds reply recipients and thread headers from the original. Accepted means server submission, not delivery. Never resend because a Sent copy is pending or the outcome is unknown. No attachments.", submission.send,
              _mail_send.properties("imap"), ("text",), read_only=False),
     ]

@@ -266,7 +266,9 @@ def prepare_send_tool(mail, submission):
 
         original = {**source, "mailbox": mailbox}
         message = mail.run(read)
-        return _mail_send.reply(submission.sender, original, _mail.headers(message), original_subject=str(message.get("Subject", "")))
+        prepared = _mail_send.reply(submission.sender, original, _mail.headers(message), original_subject=str(message.get("Subject", "")))
+        prepared["from"] = submission.sender_for(prepared)
+        return prepared
 
     return Tool(_mail_send.PREPARE, "For the gateway only: prepare sender and original reply headers. Not offered to Agents.",
                 prepare_send, {"reply_source": _mail_send.source_schema("imap")})
@@ -279,7 +281,8 @@ def main() -> None:
     host, username = setting("IMAP_HOST", "imap.mail.me.com"), setting("IMAP_USERNAME")
     password = setting("IMAP_PASSWORD")
     icloud = host.lower() == "imap.mail.me.com"
-    sender = os.environ.get("SMTP_SENDER") or (username + "@icloud.com" if icloud and "@" not in username else username)
+    mailbox_login = username + "@icloud.com" if icloud and "@" not in username else username
+    sender = os.environ.get("SMTP_SENDER") or mailbox_login
     port = int(setting("IMAP_PORT", "993"))
     mail = Mailbox(host=host, port=port, username=username, password=password)
     smtp_host = os.environ.get("SMTP_HOST", "smtp.mail.me.com" if icloud else "")
@@ -293,7 +296,8 @@ def main() -> None:
         sent = SentCopies(os.environ["AGW_STATE_DIR"], f"{username}@{host}:{port}", background._connect)
         sent.start()  # also files copies left pending before a restart
     submission = Submission(smtp_host, int(setting("SMTP_PORT", "587")), setting("SMTP_SECURITY", "starttls"),
-                            os.environ.get("SMTP_USERNAME") or (sender if icloud else username), password, sender, sent=sent)
+                            os.environ.get("SMTP_USERNAME") or (sender if icloud else username), password, sender,
+                            sent=sent, mailbox_login=mailbox_login)
     from ._mail_events import ImapSource, from_environment
 
     # Only when the gateway configured mail_events; its own session, like the Sent copies.
