@@ -5,7 +5,7 @@ import anyio
 from mcp_types import Tool, ToolAnnotations
 
 from ._base import result, string, text
-from .. import __version__, audit_history, google_confirmation
+from .. import __version__, audit_history, google_confirmation, oauth_identity
 from ..admin_config import connection_access, kind_of, tool_access
 from ..config import NAME, TOOL_NAME
 from ..discovery import shared_name
@@ -15,10 +15,14 @@ from ..passkey import PasskeyApprover, _MAX_PENDING_PER_CLIENT
 def definitions():
     selectors = {key: string(f"Exact {key} ID.", 48, NAME) for key in ("connection", "client")}
     return [
-        Tool(name="inspect", description="Inspect this gateway's approval, permission and OAuth metadata. Select a connection for redacted parameter schemas. Never executes business tools or refreshes tokens.",
+        Tool(name="inspect", description="Inspect this gateway's approval, permission and OAuth metadata. Select a connection for redacted parameter schemas. Optional OAuth identity probe makes one fixed Google request for an approved connection and returns fingerprints only. Never executes business tools or refreshes tokens.",
              input_schema={"type": "object", "additionalProperties": False, "properties": {
-                 **selectors, "tool": string("Exact exposed tool name; requires connection.", 64, TOOL_NAME)},
-                 "dependentRequired": {"tool": ["connection"]}},
+                 **selectors, "tool": string("Exact exposed tool name; requires connection.", 64, TOOL_NAME),
+                 "probe_oauth_identity": {"type": "boolean", "default": False,
+                     "description": "Explicitly probe one approved Google connection without refreshing its token. Requires connection."}},
+                 "dependentRequired": {"tool": ["connection"]},
+                 "allOf": [{"if": {"required": ["probe_oauth_identity"], "properties": {"probe_oauth_identity": {"const": True}}},
+                            "then": {"required": ["connection"]}}]},
              annotations=ToolAnnotations(read_only_hint=True)),
         Tool(name="audit", description="Read the existing safe audit projection, up to 200 records, 2 MiB and 8 files. Returned timestamps describe these records, not complete history coverage.",
              input_schema={"type": "object", "additionalProperties": False, "properties": {
@@ -123,7 +127,12 @@ class DiagnosticsConnection:
     async def call(self, name, arguments):
         try:
             if name == "inspect":
+                if arguments.get("probe_oauth_identity") is True and not arguments.get("connection"):
+                    raise ValueError
                 value = await anyio.to_thread.run_sync(self.inspect, arguments)
+                if arguments.get("probe_oauth_identity") is True:
+                    gw = self.gateway
+                    value = {"oauth_identity": await oauth_identity.probe(gw.oauth, gw.cfg.connection(arguments["connection"]))}
             elif name == "audit":
                 gw = self.gateway
                 query = audit_history.filters(arguments)

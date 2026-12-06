@@ -57,6 +57,18 @@ aggregate service data, or call an LLM. It uses the official
   permission, queue and OAuth metadata. Select `connection` to include parameter
   schema shapes without fixed values, examples or descriptions. Optional `client`
   and `tool` selectors narrow the output. `tool` requires `connection`.
+  `probe_oauth_identity` defaults to `false`. With `true` and one approved
+  connection (`kurisu-docs`, `kurisu-sheets`, or `kurisu-drive`), inspect returns
+  only `oauth_identity`. The gateway uses the loaded, unexpired grant for one
+  fixed Drive `about.get` request with `fields=user(permissionId)`.
+  The result contains issuer, requested and granted scopes, the system-client
+  alias, and SHA-256 fingerprints of the client ID and user permission ID.
+  Missing evidence is `unknown`. A fixed `status` describes failures without
+  provider error text. The probe never refreshes tokens or changes OAuth state.
+  HTTP has a 10-second deadline and a 64-KiB response limit, with no environment
+  proxy, redirect following, or retries. Ordinary inspect makes no such request.
+  Matching fingerprints establish identity equality, not file authorization or
+  the Google Cloud project. The probe does not read files.
   `gateway_diagnostics_audit` filters the existing safe audit view by `client`,
   `connection` and `result`, bounded to 200 records, 2 MiB and 8 files.
   Its returned timestamp range describes the returned records. Existing missing
