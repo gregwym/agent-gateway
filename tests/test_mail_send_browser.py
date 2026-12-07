@@ -1,8 +1,14 @@
 """The shared mail approval content, executed by the CI browser acceptance suite."""
+import time
+
 import pytest
 
+from agent_gateway.approval_dispatch import ApprovalDispatcher
+from agent_gateway.connectors._sent import DELAY, SentCopies
+from agent_gateway.connectors.imap_mail import Mailbox
 from passkey_helpers import request_id_in
 from test_mail_send import local_mail
+from test_sent_copies import copies_of
 
 playwright = pytest.importorskip("playwright.async_api")
 pytestmark = [pytest.mark.anyio, pytest.mark.browser]
@@ -42,8 +48,86 @@ async def test_shared_mail_page_readable_draft_and_honest_result(tmp_path, monke
                                 "execution_unknown": ["Outcome unknown.", "发信结果未知"]}
                     await playwright.expect(page.locator("h1")).to_contain_text(
                         outcomes[result["structuredContent"]["outcome"]][locale == "zh-CN"])
+                    await playwright.expect(page.locator(".mail")).to_contain_text(
+                        "发信时的回执" if locale == "zh-CN" else "Submission receipt")
+                    await playwright.expect(page.locator(".mail")).to_contain_text(
+                        "不会随后台核对结果更新" if locale == "zh-CN" else "not later mailbox checks")
+                    await playwright.expect(page.locator(".mail")).to_contain_text(
+                        "审批记录中的原始参数" if locale == "zh-CN" else "original approval arguments")
+                    assert ("（已不再保存）" if locale == "zh-CN" else "(no longer stored)") not in await page.locator(".mail").inner_text()
                     assert "第二行" not in await page.locator("body").inner_text()
                     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 assert not errors
+            finally:
+                await browser.close()
+
+
+@pytest.mark.parametrize("locale", ["en-US", "zh-CN"])
+async def test_sent_receipt_labels_the_snapshot_after_filing_and_expiry(tmp_path, monkeypatch, locale):
+    dispatchers = {}
+    remember = ApprovalDispatcher._remember
+
+    def capture(self, request_id, result):
+        dispatchers[request_id] = self
+        return remember(self, request_id, result)
+
+    monkeypatch.setattr(ApprovalDispatcher, "_remember", capture)
+    async with local_mail(tmp_path, monkeypatch) as env:
+        pending = await env.call({"to": ["ok@example.test"], "subject": "Snapshot", "text": "Private draft body"})
+        request_id = request_id_in(pending["content"][0]["text"])
+        _, view = await env.finish(pending)
+        assert view["arguments"] is None and view["preview"] is None
+        message_id = view["mail_receipt"]["message_id"]
+        copies = SentCopies(env.gateway.upstreams["mail-a"].state_dir,
+                            f"{env.imap.user}@localhost:{env.imap.front.port}",
+                            Mailbox("localhost", env.imap.front.port, env.imap.user, env.imap.password)._connect,
+                            clock=lambda: time.time() + DELAY)
+        copies.run_once()
+        assert len(copies_of(env.imap, message_id)["Sent"]) == 1 and not copies.pending()
+        assert (await env.page.view(request_id))[1]["mail_receipt"]["sent_copy"]["status"] == "pending"
+
+        async with playwright.async_playwright() as driver:
+            browser = await driver.chromium.launch()
+            try:
+                page = await browser.new_page(locale=locale, viewport={"width": 390, "height": 844})
+                await page.goto(env.origin + "/approvals/r/" + request_id)
+                for _ in range(2):
+                    await playwright.expect(page.locator(".mail dd").last).to_have_text(
+                        "当时待确认" if locale == "zh-CN" else "Pending at submission")
+                    await playwright.expect(page.locator(".mail")).to_contain_text(
+                        "副本状态不代表邮件已送达" if locale == "zh-CN" else "does not confirm delivery")
+                    await playwright.expect(page.locator(".mail")).to_contain_text(
+                        "不表示“已发送”副本被删除" if locale == "zh-CN" else "does not mean the Sent copy was deleted")
+                    assert "Private draft body" not in await page.locator("body").inner_text()
+                    assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    await page.reload()
+
+                # These are display-only status examples, not additional provider results.
+                async def example(route):
+                    await route.fulfill(json=sample)
+
+                await page.route("**/approvals/api/request/*", example)
+                for status, en, zh in [("confirmed", "Confirmed at submission", "当时已确认"),
+                                       ("skipped", "Not checked at submission", "当时未检查"),
+                                       ("unconfirmed", "Unconfirmed at submission", "当时未核实")]:
+                    sample = {**view, "mail_receipt": {**view["mail_receipt"], "sent_copy": {"status": status}}}
+                    await page.reload()
+                    await playwright.expect(page.locator(".mail dd").last).to_have_text(zh if locale == "zh-CN" else en)
+                    assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                await page.unroute("**/approvals/api/request/*", example)
+
+                # Expire a local receipt through the real cache trim path.
+                dispatcher = dispatchers[request_id]
+                for key, (_, size, result) in list(dispatcher.results.items()):
+                    dispatcher.results[key] = (time.monotonic() - 1, size, result)
+                expired_view = (await env.page.view(request_id))[1]
+                assert expired_view["mail_receipt"] is None
+                await page.reload()
+                await playwright.expect(page.locator(".mail")).to_contain_text(
+                    "无法从本页判断副本是否已存" if locale == "zh-CN" else "cannot tell whether a Sent copy was filed")
+                assert await page.locator(".mail dd").count() == 0
+                assert "Private draft body" not in await page.locator("body").inner_text()
+                assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert len(env.messages) == 1 and len(copies_of(env.imap, message_id)["Sent"]) == 1
             finally:
                 await browser.close()
