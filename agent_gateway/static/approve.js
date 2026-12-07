@@ -225,8 +225,10 @@ function showMailDraft(draft, args) {
 
 function showMailReceipt(receipt) {
   const card = el(app, 'section', undefined, 'card mail');
-  el(card, 'h2', mailLabel('Submission details', '提交详情'));
-  if (!receipt) el(card, 'p', mailLabel('No detailed receipt was returned, or it has expired.', '未返回详细回执，或回执已过期。'), 'muted');
+  el(card, 'h2', mailLabel('Submission receipt', '发信时的回执'));
+  if (!receipt) el(card, 'p', mailLabel(
+    'The detailed submission receipt is unavailable or has expired. This page cannot tell whether a Sent copy was filed.',
+    '详细发信回执未返回或已过期，无法从本页判断副本是否已存。'), 'muted');
   const fields = el(card, 'dl');
   if (receipt) {
     row(fields, mailLabel('From', '发件人'), receipt.from);
@@ -234,14 +236,19 @@ function showMailReceipt(receipt) {
     row(fields, mailLabel('Message ID', '邮件 ID'), receipt.id);
     row(fields, mailLabel('Thread ID', '会话 ID'), receipt.thread_id);
   }
-  const copy = {pending: ['Pending confirmation', '待确认'], confirmed: ['Confirmed', '已确认'],
-    skipped: ['Check skipped', '未检查'], unconfirmed: ['Unconfirmed', '未核实']};
-  row(fields, mailLabel('Sent copy', '已发送副本'), mailLabel(...(copy[receipt?.sent_copy?.status] || copy.unconfirmed)));
+  const copy = {pending: ['Pending at submission', '当时待确认'], confirmed: ['Confirmed at submission', '当时已确认'],
+    skipped: ['Not checked at submission', '当时未检查'], unconfirmed: ['Unconfirmed at submission', '当时未核实']};
+  if (receipt) row(fields, mailLabel('Sent copy', '已发送副本'), mailLabel(...(copy[receipt.sent_copy?.status] || copy.unconfirmed)));
+  el(card, 'p', mailLabel(
+    'This page shows the submission receipt, not later mailbox checks. Sent-copy status does not confirm delivery.',
+    '这里显示的是发信时的记录，不会随后台核对结果更新。副本状态不代表邮件已送达。'), 'muted');
   const statuses = {accepted: ['Accepted', '已受理'], rejected: ['Refused', '已拒收'], failed: ['Failed', '失败'], unknown: ['Unknown', '未知']};
   if (receipt?.sent_copy?.status === 'pending') el(card, 'p', mailLabel(
-    'Sent filing starts after about two minutes. Never resend because this copy is pending.',
-    '约两分钟后开始核对并补存“已发送”副本，请勿因副本待存而重新发信。'), 'muted');
-  el(card, 'p', t('no_arguments'), 'muted');
+    'About two minutes after SMTP submission, the background job checks Sent and files a missing copy. Do not resend based on this submission-time status.',
+    '发信约两分钟后，后台会检查“已发送”，缺少副本时补存。请勿因为这里仍显示“当时待确认”而重发。'), 'muted');
+  el(card, 'p', mailLabel(
+    'The original approval arguments, including the message body, have been cleared from the approval record. This does not mean the Sent copy was deleted.',
+    '审批记录中的原始参数（包括邮件正文）已清除，不表示“已发送”副本被删除。'), 'muted');
   if (receipt?.results?.length) {
     el(card, 'h2', mailLabel('Recipients', '各收件人结果'));
     const list = el(card, 'ul', undefined, 'messages');
