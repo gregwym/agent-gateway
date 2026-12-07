@@ -163,7 +163,7 @@ SMTP 返回每个收件人的 `accepted`／`rejected`／`unknown`，accepted 仅
 
 #### SMTP 与 Gmail 共用的发信和回复
 
-`attachments` 默认 `[]`，每项必填非空 `filename` 和 `content_base64`，
+`attachments` 默认 `[]`，每项必填 `filename` 和 `content_base64`，其中 `filename` 非空；
 可选 `content_type` 默认 `application/octet-stream`。空文件使用空 Base64 字符串。
 例如 `{"filename":"note.txt","content_base64":"aGVsbG8=","content_type":"text/plain; charset=utf-8"}`。
 在发起者本机用代码读取和编码文件，再直接放入 MCP 参数；不要让模型抄写编码，也不要传本机路径或下载 URL。

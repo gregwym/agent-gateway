@@ -315,3 +315,38 @@ def test_gmail_rejects_final_mime_over_official_limit_before_upload(monkeypatch)
         gmail._http = client
         with pytest.raises(ConnectorError, match="35 MiB"):
             gmail.send({"attachments": [file("a", b"a")]})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("provider", ["gmail", "smtp"])
+async def test_invalid_attachment_shapes_report_fields_without_file_bytes(tmp_path, monkeypatch, provider):
+    encoded = base64.b64encode(b"synthetic-private-file-marker" * 200).decode()
+    attachment = {"filename": "sample.bin", "content_base64": encoded}
+    malformed = [
+        (attachment, "attachments", "array"),
+        (encoded, "attachments", "array"),
+        ([{**attachment, "content_base64": {"nested": encoded}}], "attachments.0.content_base64", "string"),
+        ([{**attachment, "filename": {"nested": encoded}}], "attachments.0.filename", "string"),
+        ([{**attachment, "content_type": [encoded]}], "attachments.0.content_type", "string"),
+        ([{"content_base64": encoded}], "attachments.0", "object"),
+        ([{**attachment, "unexpected": encoded}], "attachments.0", "object"),
+    ]
+    async with local_mail(tmp_path, monkeypatch, provider=provider) as env:
+        for i, (files, path, expected) in enumerate(malformed):
+            args = {"tool": "gmail_send_message" if provider == "gmail" else "mail_send_message",
+                    "connection": "gmail-fixture" if provider == "gmail" else "mail-a",
+                    "idempotency_key": f"invalid-attachment-shape-{i}",
+                    "arguments": {"to": ["ok@example.test"], "subject": "Invalid", "text": "Body", "attachments": files}}
+            result = (await rpc(env.origin, TOKEN_A, "tools/call", {"name": "gateway_call_tool", "arguments": args})).json()["result"]
+            text = result["content"][0]["text"]
+            assert result["isError"] and encoded[:32] not in text
+            assert path in text and expected in text
+        args["arguments"] = [attachment]
+        result = (await rpc(env.origin, TOKEN_A, "tools/call", {"name": "gateway_call_tool", "arguments": args})).json()["result"]
+        text = result["content"][0]["text"]
+        assert result["isError"] and encoded[:32] not in text
+        assert "arguments" in text and "object" in text
+        assert not env.messages and not env.google.sent
+        with env.gateway.approver._db() as db:
+            assert db.execute("SELECT count(*) FROM requests").fetchone()[0] == 0
+        assert encoded[:32] not in env.gateway.cfg.audit.path.read_text()

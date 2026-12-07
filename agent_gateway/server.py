@@ -159,6 +159,13 @@ def _error(text: str) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=True)
 
 
+def _argument_error(failure) -> types.CallToolResult:
+    # Schema diagnostics describe the contract, never the submitted file bytes.
+    path = ".".join(map(str, failure.absolute_path)) or "<root>"
+    expected = failure.schema.get("type", "value matching the tool schema")
+    return _error(f"Invalid arguments at {path}: expected {expected} ({failure.validator}).")
+
+
 def make_approver(cfg: Config, audit: Audit) -> Approver:
     """The config decides only whether a place to ask people exists; never who says yes."""
     if cfg.approvals is None:
@@ -282,6 +289,8 @@ class Gateway:
             failure = jsonschema_exceptions.best_match(validator.iter_errors(arguments))
             if failure is not None:
                 discovery_audit("deny", "invalid_arguments")
+                if name == discovery.CALL_TOOL:
+                    return _argument_error(failure)
                 return _error("Invalid discovery arguments: " + failure.message[:300])
             if name != discovery.CALL_TOOL:
                 data = (discovery.search_tools if name == discovery.SEARCH_TOOLS else discovery.search_connections)(self, who, arguments)
@@ -452,7 +461,9 @@ class Gateway:
             return _error("This tool is disabled until an administrator reviews its definition.")
         if failure is not None:
             done("deny", "invalid_arguments")
-            # The message quotes the caller's own input back to the caller; it is not logged.
+            if is_mail_send(route.conn, route.tool):
+                return _argument_error(failure)
+            # Non-mail tools retain their existing parameter diagnostics.
             return _error(f"Invalid arguments: {failure.message[:300]}")
 
         final_arguments = {**arguments, **route.tool.pin}
