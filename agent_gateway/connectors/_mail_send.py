@@ -1,4 +1,7 @@
 """Shared mail content and reply headers; transport identity stays with the connector."""
+import base64
+import binascii
+import hashlib
 import re
 from email.errors import HeaderParseError
 from email.headerregistry import Address
@@ -10,6 +13,8 @@ from ._base import ConnectorError, integer, plain, string
 
 PREPARE = "prepare_mail_send"
 ARGUMENT = "_gateway_mail_send"
+DATA_TIMEOUT = 600
+SEND_TIMEOUT = 900
 
 
 def address(value):
@@ -44,7 +49,44 @@ def properties(kind):
     return {"to": {**addresses, "minItems": 1}, "cc": addresses, "bcc": addresses,
             "subject": string("Subject for a new message; omitted for a reply.", 998),
             "text": {"type": "string", "maxLength": 200000},
-            "html": {"type": "string", "maxLength": 200000}, "reply_source": source_schema(kind)}
+            "html": {"type": "string", "maxLength": 200000}, "reply_source": source_schema(kind),
+            "attachments": {"type": "array", "default": [], "description": "Ordinary file attachments, bound to this message approval.",
+                            "items": {"type": "object", "additionalProperties": False,
+                                      "required": ["filename", "content_base64"], "properties": {
+                                          "filename": {"type": "string", "minLength": 1},
+                                          "content_base64": {"type": "string", "description": "Base64 file bytes; empty for an empty file."},
+                                          "content_type": {"type": "string", "default": "application/octet-stream"}}}}}
+
+
+def attachment(entry):
+    """Decode once at each boundary; metadata describes exactly the MIME we build."""
+    try:
+        filename = plain(entry["filename"])
+        if not filename:
+            raise ValueError
+        encoded = re.sub(r"[ \t\r\n\f\v]", "", entry["content_base64"])
+        raw = base64.b64decode(encoded, validate=True)
+        declared = entry.get("content_type", "application/octet-stream")
+        if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", declared):
+            raise ValueError
+        header = EmailMessage()
+        header["Content-Type"] = declared
+        if header["Content-Type"].defects:
+            raise ValueError
+        header.set_param("name", filename, header="Content-Type")
+        declared = str(header["Content-Type"])
+        if header.get_content_maintype() in ("multipart", "message"):
+            header.replace_header("Content-Type", "application/octet-stream")
+            header.set_param("name", filename, header="Content-Type")
+        return raw, {"filename": filename, "declared_content_type": declared,
+                     "content_type": str(header["Content-Type"]), "size": len(raw),
+                     "sha256": hashlib.sha256(raw).hexdigest()}
+    except (ValueError, TypeError, KeyError, binascii.Error, HeaderParseError, ConnectorError):
+        raise ConnectorError("An attachment has an invalid filename, type header or Base64 encoding. Nothing was sent.", "mail_attachment_invalid") from None
+
+
+def attachment_metadata(args):
+    return [attachment(item)[1] for item in args.get("attachments", [])]
 
 
 def check_mode(args):
@@ -91,15 +133,21 @@ def reply(sender, source, headers, *, original_subject, thread_id=None):
 
 def message(sender, args):
     replying = check_mode(args)
+    attachments = [attachment(item) for item in args.get("attachments", [])]
+    metadata = [item[1] for item in attachments]
     prepared = args.get(ARGUMENT)
     if replying:
         if not isinstance(prepared, dict) or prepared.get("mode") != "reply":
             raise ConnectorError("Replies must be prepared and bound by the gateway.", "mail_reply_not_prepared")
     else:
         current = new(sender, args)
+        if metadata:
+            current["attachments"] = metadata
         if prepared is not None and prepared != current:
             raise ConnectorError("The sender changed after the request was prepared.", "reply_source_changed")
         prepared = current
+    if prepared.get("attachments", []) != metadata:
+        raise ConnectorError("The attachments changed after approval. Nothing was sent.", "reply_source_changed")
     if prepared["from"] != address(sender):
         raise ConnectorError("The sender changed after the request was prepared.", "reply_source_changed")
     groups = {key: [address(v) for v in (prepared["to"] if key == "to" else args.get(key, []))]
@@ -117,4 +165,8 @@ def message(sender, args):
     msg.set_content(args["text"])
     if args.get("html"):
         msg.add_alternative(args["html"], subtype="html")
+    for raw, meta in attachments:
+        # Treat every input as opaque file bytes, including declared composite types.
+        msg.add_attachment(raw, maintype="application", subtype="octet-stream", filename=meta["filename"])
+        msg.get_payload()[-1].replace_header("Content-Type", meta["content_type"])
     return msg, groups, prepared

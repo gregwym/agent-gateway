@@ -1,4 +1,5 @@
 """The shared mail approval content, executed by the CI browser acceptance suite."""
+import base64
 import time
 
 import pytest
@@ -27,6 +28,9 @@ async def test_shared_mail_page_readable_draft_and_honest_result(tmp_path, monke
                 for mode in ("new", "reply"):
                     args = {"text": "第一行\n第二行", "bcc": ["blind@example.test"],
                             "html": '<img src=x onerror="alert(1)"><script>alert(1)</script>'}
+                    filename = "附件" * 153 + '<img src=x onerror=alert(1)>.bin'
+                    args["attachments"] = [{"filename": filename, "content_base64": base64.b64encode(b"hidden-file-bytes").decode(),
+                                            "content_type": "message/rfc822; name=spoofed.eml"}]
                     args.update({"reply_source": env.source} if mode == "reply" else
                                 {"to": ["ok@example.test", "bad@example.test"], "subject": "Readable subject"})
                     pending = await env.call(args)
@@ -35,7 +39,10 @@ async def test_shared_mail_page_readable_draft_and_honest_result(tmp_path, monke
                     await playwright.expect(page.locator(".mail-body")).to_have_text(args["text"])
                     assert await page.locator(".mail img,.mail script").count() == 0
                     assert await page.locator(".mail details[open]").count() == 0
-                    assert "blind@example.test" in await page.locator("body").inner_text()
+                    body = await page.locator("body").inner_text()
+                    assert filename in body and "application/octet-stream" in body and "message/rfc822" in body
+                    assert "content_base64" not in body and args["attachments"][0]["content_base64"] not in body
+                    assert "blind@example.test" in body
                     if mode == "reply":
                         assert "relay-route@privaterelay.appleid.com" in await page.locator("body").inner_text()
                     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")

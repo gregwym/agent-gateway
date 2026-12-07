@@ -242,6 +242,7 @@ class FakeGoogle:
         self.token_requests = 0
         self.sent: list[bytes] = []
         self.sent_requests: list[dict] = []
+        self.uploads: list[dict] = []
         self.send_status = 200
         self.change_status = 200
         self.labels = [{"id": "INBOX", "name": "INBOX", "type": "system"},
@@ -258,6 +259,7 @@ class FakeGoogle:
                 Route("/gmail/v1/users/me/labels", self._labels, methods=["GET"]),
                 Route("/gmail/v1/users/me/messages/{message_id}/{operation}", self._change, methods=["POST"]),
                 Route("/gmail/v1/users/me/messages/send", self._send, methods=["POST"]),
+                Route("/upload/gmail/v1/users/me/messages/send", self._send, methods=["POST"]),
                 Route("/gmail/v1/users/me/messages", self._list, methods=["GET"]),
                 Route("/gmail/v1/users/me/messages/{message_id}", self._get, methods=["GET"]),
                 Route("/{rest:path}", self._other, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),
@@ -413,9 +415,29 @@ class FakeGoogle:
         account = self._account(request)
         if account is None or not {self.SEND, self.MODIFY}.intersection(account["scope"].split()):
             return JSONResponse({}, 403)
-        body = await request.json()
+        if request.url.path.startswith("/upload/"):
+            import json
+            from email import policy
+            from email.parser import BytesParser
+            header = BytesParser(policy=policy.default).parsebytes(
+                ("Content-Type: " + request.headers["content-type"] + "\r\n\r\n").encode())
+            assert header.get_content_type() == "multipart/related"
+            assert request.query_params["uploadType"] == "multipart"
+            wire = await request.body()
+            boundary = b"--" + header.get_boundary().encode()
+            parts = wire.split(boundary)
+            assert len(parts) == 4 and parts[-1] == b"--\r\n"
+            first = BytesParser(policy=policy.default).parsebytes(parts[1][2:-2])
+            assert first.get_content_type() == "application/json"
+            body = json.loads(first.get_payload(decode=True))
+            second_header, raw = parts[2][2:-2].split(b"\r\n\r\n", 1)
+            assert second_header == b"Content-Type: message/rfc822"
+            self.uploads.append({"type": header.get_content_type(), "size": len(wire)})
+        else:
+            body = await request.json()
+            raw = base64.urlsafe_b64decode(body["raw"])
         self.sent_requests.append(body)
-        self.sent.append(base64.urlsafe_b64decode(body["raw"]))
+        self.sent.append(raw)
         return JSONResponse({"id": "18c0f1"}, self.send_status)
 
     async def _labels(self, request):

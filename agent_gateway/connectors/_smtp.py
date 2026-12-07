@@ -159,6 +159,8 @@ class Submission:
                     raise ConnectorError("The gateway could not store the Sent copy (for example: its disk is full), so the message was not sent.", "sent_copy_unavailable") from None
                 recorded = True
             try:
+                if args.get("attachments"):
+                    smtp.sock.settimeout(_mail_send.DATA_TIMEOUT)
                 code, reply = smtp.data(raw)
                 outcome = "accepted" if code == 250 else code
             except smtplib.SMTPDataError as exc:
@@ -188,6 +190,6 @@ _REFUSED = "SMTP refused this recipient. Check the address and recipient mailbox
 def tools(submission):
     return [
         Tool("check_smtp", "Check TLS and authentication for this mail account's SMTP server without sending a message.", submission.check),
-        Tool("send_message", "Send a new email with to, subject and text, or reply with reply_source and text. Set reply_source.hide_my_email=true for Hide My Email replies to use the mailbox login as From. The gateway derives and binds reply recipients and thread headers from the original. Accepted means server submission, not delivery. Never resend because a Sent copy is pending or the outcome is unknown. No attachments.", submission.send,
+        Tool("send_message", "Send a new email with to, subject and text, or reply with reply_source and text. Set reply_source.hide_my_email=true for Hide My Email replies to use the mailbox login as From. The gateway derives and binds reply recipients and thread headers from the original. Accepted means server submission, not delivery. Never resend because a Sent copy is pending or the outcome is unknown. Optional attachments carry Base64 file bytes and are included in the same approval.", submission.send,
              _mail_send.properties("imap"), ("text",), read_only=False),
     ]
