@@ -108,10 +108,21 @@ class SentCopies:
         if not path.exists():
             return
         raw = path.read_bytes()
-        message_id = (BytesHeaderParser().parsebytes(raw)["Message-ID"] or "").strip()
+        headers = BytesHeaderParser().parsebytes(raw)
+        message_id = (headers["Message-ID"] or "").strip()
         client.select_folder(folder, readonly=True)
         if not message_id or not client.search(["HEADER", "Message-ID", message_id]):
-            client.append(folder, raw, flags=(b"\\Seen",))
+            if headers.get_content_type() == "multipart/mixed":
+                from ._mail_send import DATA_TIMEOUT
+                sock = client.socket()
+                previous = sock.gettimeout()
+                try:
+                    sock.settimeout(DATA_TIMEOUT)
+                    client.append(folder, raw, flags=(b"\\Seen",))
+                finally:
+                    sock.settimeout(previous)
+            else:
+                client.append(folder, raw, flags=(b"\\Seen",))
         path.unlink()
 
     @staticmethod

@@ -7,8 +7,10 @@ report precisely the configured scope set on every refresh.
 from __future__ import annotations
 
 import base64
+import json
 import sys
 import time
+import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -153,11 +155,27 @@ class Gmail:
         token = self._token()
         unknown = "Gmail did not confirm the send. Check Sent before retrying."
         try:
-            reply = self._http.post(
-                f"{self._api}/gmail/v1/users/me/messages/send",
-                json={"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii"), **({"threadId": thread} if thread else {})},
-                headers={"Authorization": f"Bearer {token}"},
-            )
+            if args.get("attachments"):
+                raw = msg.as_bytes(policy=msg.policy.clone(linesep="\r\n"))
+                if len(raw) > 36_700_160:
+                    raise ConnectorError("The encoded message exceeds Gmail's 35 MiB media limit. Nothing was sent.", "gmail_send_rejected")
+                boundary = uuid.uuid4().hex
+                metadata = json.dumps({"threadId": thread} if thread else {}).encode()
+                content = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode()
+                           + metadata + f"\r\n--{boundary}\r\nContent-Type: message/rfc822\r\n\r\n".encode()
+                           + raw + f"\r\n--{boundary}--\r\n".encode())
+                reply = self._http.post(
+                    f"{self._api}/upload/gmail/v1/users/me/messages/send?uploadType=multipart",
+                    content=content, headers={"Authorization": f"Bearer {token}",
+                                              "Content-Type": f"multipart/related; boundary={boundary}"},
+                    timeout=httpx2.Timeout(30, read=_mail_send.DATA_TIMEOUT, write=_mail_send.DATA_TIMEOUT),
+                )
+            else:
+                reply = self._http.post(
+                    f"{self._api}/gmail/v1/users/me/messages/send",
+                    json={"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii"), **({"threadId": thread} if thread else {})},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
         except httpx2.TransportError:
             raise ConnectorError(unknown, "gmail_send_outcome_unknown") from None
         if reply.status_code in (408, 429) or reply.status_code >= 500:
@@ -299,7 +317,7 @@ def build_tools(gmail: Gmail, max_message_bytes: int, max_attachment_bytes: int,
     tools.extend(_gmail_ops.tools(gmail, message_id, organize=can_organize(access)))
     if can_send(access):
         tools.extend([
-            Tool("send_message", "Send a new email with to, subject and text, or reply with reply_source and text. The gateway derives and binds recipients, subject and Gmail thread from the original. Accepted means submission, not delivery. Check Sent before retrying an unknown outcome. No attachments.",
+            Tool("send_message", "Send a new email with to, subject and text, or reply with reply_source and text. The gateway derives and binds recipients, subject and Gmail thread from the original. Accepted means submission, not delivery. Check Sent before retrying an unknown outcome. Optional attachments carry Base64 file bytes and are included in the same approval.",
                  lambda args: gmail.send(args), _mail_send.properties("gmail"), ("text",), read_only=False),
         ])
     return tools

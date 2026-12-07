@@ -220,7 +220,18 @@ function showMailDraft(draft, args) {
     el(card, 'div', args.text, 'mail-body');
   }
   if (args.html) mailDetails(card, mailLabel('Also contains HTML (source only)', '另含 HTML 版本（仅显示源码）'), args.html);
-  mailDetails(card, mailLabel('Exact arguments', '原始参数'), JSON.stringify(args, null, 2));
+  if (draft.attachments?.length) {
+    el(card, 'h2', mailLabel('Attachments', '附件'));
+    for (const attachment of draft.attachments) {
+      const file = el(card, 'dl');
+      row(file, mailLabel('Filename', '文件名'), attachment.filename);
+      row(file, mailLabel('Declared type', '声明类型'), attachment.declared_content_type);
+      row(file, mailLabel('Sending type', '实际发送类型'), attachment.content_type);
+      row(file, mailLabel('Size (bytes)', '大小（字节）'), String(attachment.size));
+      row(file, 'SHA-256', attachment.sha256);
+    }
+  }
+  mailDetails(card, draft.attachments?.length ? mailLabel('Arguments (file bytes omitted)', '参数（省略文件编码）') : mailLabel('Exact arguments', '原始参数'), JSON.stringify(args, null, 2));
 }
 
 function showMailReceipt(receipt) {

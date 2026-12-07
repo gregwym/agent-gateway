@@ -158,13 +158,31 @@ SMTP 在发送正文之前断开为 `failed`（肯定没发出，可以重试）
 批量结果逐封为 `success`、`error`、`unknown` 或 `not_attempted`；时间预算耗尽时剩余项标为未执行。
 服务器中途断线不会自动重放写入；`unknown` 先核对当前状态再决定重试。移动回退使用 UIDPLUS，绝不清除未选中的已删除邮件。
 SMTP 返回每个收件人的 `accepted`／`rejected`／`unknown`，accepted 仅指服务器接收提交。
-当前发信支持文本／HTML，无附件；SMTP 的「已发送」按上文延迟核对补存，Gmail 由服务商保存。
+发信支持文本／HTML 和普通文件附件；SMTP 的「已发送」按上文延迟核对补存，Gmail 由服务商保存。
 发信内容和收件人均绑定到一次审批。
 
 #### SMTP 与 Gmail 共用的发信和回复
 
+`attachments` 默认 `[]`，每项必填非空 `filename` 和 `content_base64`，
+可选 `content_type` 默认 `application/octet-stream`。空文件使用空 Base64 字符串。
+例如 `{"filename":"note.txt","content_base64":"aGVsbG8=","content_type":"text/plain; charset=utf-8"}`。
+在发起者本机用代码读取和编码文件，再直接放入 MCP 参数；不要让模型抄写编码，也不要传本机路径或下载 URL。
+文件名只作为邮件元数据，不能指定网关路径。没有固定件数、文件名长度或原件大小档位。
+
+合法 MIME 参数保留，`name` 统一使用 `filename`。`message/*` 和 `multipart/*` 声明的文件
+以 `application/octet-stream` 附上原字节。所有文件都是 `Content-Disposition: attachment`。
+审批页列出声明类型、实际发送类型、字节数和 SHA-256，不显示编码、渲染或下载文件。
+完整附件参数仍绑定到原审批与操作键，并暂存在原审批库；拒绝、撤回、领取执行或原过期清理会清空参数。
+SMTP 的 Sent 暂存也包含附件，长期补存失败时没有固定最长保留期。
+
+`/mcp` 全部请求的 JSON 请求体上限为 64 MiB，超过返回 HTTP 413，不截断文件。
+Gmail 有附件时使用官方 multipart media 上传，最终 MIME 最多 35 MiB；无附件保留原 raw JSON 路径。
+SMTP 和账号服务商仍可按自己的整封邮件额度或文件规则拒收。
+仅附件发送的上游预算至少 900 秒（原配置更长则沿用），Gmail 数据读写、SMTP DATA 与 Sent APPEND
+的空闲超时为 600 秒；连接、认证和其他调用沿用原值。超时后结果未知时不能自动重发。
+
 发新信使用 `to`、`subject`、`text`；回复使用 `reply_source`、`text`，不传 `to` 或 `subject`。
-两种模式都可传 `cc`、`bcc`、`html`。合计最多 50 个不同收件人，主题最多 998 字符，
+两种模式都可传 `cc`、`bcc`、`html`、`attachments`。合计最多 50 个不同收件人，主题最多 998 字符，
 `text` 和 `html` 各最多 200000 字符。正文必须提供，可以为空。
 
 - IMAP 的 `reply_source`：`{"mailbox":"INBOX","uidvalidity":123,"uid":456,"message_id":"<original@example.test>"}`。

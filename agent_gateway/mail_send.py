@@ -6,7 +6,7 @@ import mcp_types as types
 
 from .connectors._base import ConnectorError
 from .connectors._mail_scope import ARGUMENT as SCOPE
-from .connectors._mail_send import PREPARE, check_mode, new
+from .connectors._mail_send import PREPARE, attachment_metadata, check_mode, new
 from .upstream import UpstreamError
 
 
@@ -22,6 +22,7 @@ def data(result):
 
 async def prepare(gateway, client_id, principal, route, arguments):
     replying = check_mode(arguments)
+    attachments = attachment_metadata(arguments)
     kind = "imap" if "agent_gateway.connectors.imap_mail" in route.conn.command else "gmail"
     wanted = {}
     if replying:
@@ -53,6 +54,8 @@ async def prepare(gateway, client_id, principal, route, arguments):
         value = new(value["from"], arguments)
     elif value.get("mode") != "reply" or not isinstance(value.get("reply"), dict):
         raise ConnectorError("The original could not be prepared for a reply.", "mail_prepare_failed")
+    if attachments:
+        value["attachments"] = attachments
     return {"mail_send": value}
 
 

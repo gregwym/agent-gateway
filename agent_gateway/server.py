@@ -892,6 +892,7 @@ def build_app(gateway: Gateway) -> Starlette:
         # no session exists that could outlive or be shared between credentials.
         stateless=True,
         json_response=True,
+        max_request_body_size=64 * 1024 * 1024,
         security_settings=TransportSecuritySettings(
             enable_dns_rebinding_protection=bool(hosts), allowed_hosts=hosts, allowed_origins=[]
         ),

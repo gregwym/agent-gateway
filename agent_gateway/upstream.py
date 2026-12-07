@@ -27,7 +27,8 @@ from mcp.client.streamable_http import streamable_http_client
 
 from . import __version__, sidecar
 from .audit import Audit
-from .config import ConnectionCfg
+from .config import ConnectionCfg, is_mail_send
+from .connectors._mail_send import SEND_TIMEOUT
 from .google_confirmation import GoogleForm, form_transport, supported
 from .lock import Lock, definition_of, digest_of
 
@@ -245,6 +246,8 @@ class Upstream:
                 "This tool is disabled until an administrator reviews a change in its upstream definition.",
             )
         timeout = self.conn.timeout_seconds
+        if arguments.get("attachments") and any(t.upstream == upstream_tool and is_mail_send(self.conn, t) for t in self.conn.tools):
+            timeout = max(timeout, SEND_TIMEOUT)
         try:
             async with self._limiter:
                 with anyio.fail_after(timeout + 5):

@@ -320,6 +320,10 @@ class PasskeyApprover(RequestStore):
         is_open = shown["status"] in _OPEN
         shown["arguments"] = json.loads(self._decode_arguments(row)) if is_open and row["arguments"] is not None else None
         shown["preview"] = json.loads(row["preview"]) if is_open and row["preview"] is not None else None
+        # Project for review only: stored arguments and WebAuthn binding retain the bytes.
+        mail = (shown["preview"] or {}).get("mail_send", {})
+        if shown["arguments"] is not None and mail.get("attachments"):
+            shown["arguments"]["attachments"] = mail["attachments"]
         people = {row["principal"], row["owner"], *shown["approvers"]}
         if row["decided_by"]:
             people.add(row["decided_by"])
