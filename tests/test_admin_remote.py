@@ -10,7 +10,7 @@ import pytest
 from fido2.utils import websafe_encode
 
 from agent_gateway import upstream
-from agent_gateway.oauth import OAuthVault
+from agent_gateway.oauth import OAuthVault, _MAX_OAUTH_RESPONSE
 from test_admin import change, login, setup, state, web_gateway, rpc
 from helpers import TOKEN_HOUSE
 
@@ -125,11 +125,12 @@ class Remote:
 
 
 class StreamingBody(httpx2.AsyncByteStream):
-    def __init__(self, content):
-        self.content = content
+    def __init__(self, *chunks):
+        self.chunks = chunks
 
     async def __aiter__(self):
-        yield self.content
+        for chunk in self.chunks:
+            yield chunk
 
 
 class StreamingOAuthRemote(Remote):
@@ -142,6 +143,23 @@ class StreamingOAuthRemote(Remote):
             headers["content-type"] = "text/event-stream"
             content = b"event: message\ndata: " + content + b"\n\n"
         return httpx2.Response(response.status_code, headers=headers, stream=StreamingBody(content))
+
+
+class FirstRefreshFails(StreamingOAuthRemote):
+    def __init__(self, monkeypatch, status, chunks):
+        super().__init__(monkeypatch)
+        self.status = status
+        self.chunks = chunks
+        self.refresh_attempts = 0
+
+    def handle(self, request):
+        if request.url.path == "/token" and parse_qs(request.content.decode()).get("grant_type") == ["refresh_token"]:
+            self.refresh_attempts += 1
+            if self.refresh_attempts == 1:
+                if self.status is None:
+                    raise httpx2.ReadTimeout("simulated timeout", request=request)
+                return httpx2.Response(self.status, stream=StreamingBody(*self.chunks))
+        return super().handle(request)
 
 
 async def remote_preview(http, mode='none', name='remote-notes'):
@@ -341,6 +359,57 @@ async def test_oauth_roundtrip_refresh_restart_scrubbing_and_revoke(tmp_path, mo
         assert not admin.oauth.get(ref)['tokens']
         assert (await change(http, 'connections/remove', id=conn.id)).status_code == 200
         assert ref not in admin.oauth.records and ref not in admin.oauth.file.names()
+
+
+@pytest.mark.parametrize("status,chunks,error", [
+    pytest.param(400, (b'{"error":"invalid_', b'grant","error_description":"private-provider-detail"}'),
+                 "oauth_reauthorization_required", id="invalid-grant"),
+    pytest.param(401, (b'{"error":"invalid_client"}',), "oauth_client_rejected", id="invalid-client"),
+    pytest.param(403, (b'{"error":"invalid_scope"}',), "oauth_scope_rejected", id="invalid-scope"),
+    pytest.param(400, (b"<html>Bad request</html>",), "oauth_token_rejected", id="non-json-400"),
+    pytest.param(400, (b'{"error":"invalid_grant"}', b" " * _MAX_OAUTH_RESPONSE), None, id="oversized-400"),
+    pytest.param(429, (b'{"error":"temporarily_unavailable"}',), None, id="rate-limit"),
+    pytest.param(503, (b"<html>Unavailable</html>",), None, id="unavailable"),
+    pytest.param(None, (), None, id="timeout"),
+])
+async def test_oauth_refresh_streamed_failure_reconnects_or_reports_error(tmp_path, monkeypatch, caplog,
+                                                                        status, chunks, error):
+    remote = FirstRefreshFails(monkeypatch, status, chunks)
+    async with web_gateway(tmp_path) as (gw, http, origin, path):
+        await setup(http, origin, path)
+        await consent_start(http, remote)
+        assert (await apply(http, await consent_complete(http, remote))).status_code == 200
+        admin = gw.app.state.admin
+        running = admin.runtime.gateway.upstreams["remote-notes"]
+
+        async def connection_state():
+            return next(row for row in (await state(http))["connections"] if row["id"] == "remote-notes")
+
+        with anyio.fail_after(5):
+            while not (await connection_state())["connected"]:
+                await anyio.sleep(0.02)
+        ref = running.conn.oauth_ref
+        admin.oauth.get(ref)["expires"] = 0
+        admin.oauth.save(ref)
+        running._broken.set()
+
+        with anyio.fail_after(5):
+            while remote.refresh_attempts < 1 or (await connection_state())["connected"]:
+                await anyio.sleep(0.02)
+        if error is None:
+            with anyio.fail_after(5):
+                while not (await connection_state())["connected"]:
+                    await anyio.sleep(0.02)
+            assert remote.refresh_attempts == 2
+
+        row = await connection_state()
+        assert row["oauth"]["error"] == error
+        assert OAuthVault(admin.store.base).status(ref)["error"] == error
+        if error is not None:
+            retry = await change(http, "connections/test", id="remote-notes")
+            assert (retry.status_code, retry.json()["error"]) == (422, error)
+            assert remote.refresh_attempts == 1
+        assert "private-provider-detail" not in json.dumps(row) + caplog.text + gw.audit_text()
 
 
 async def test_oauth_callback_is_single_use_session_bound_and_revision_bound(tmp_path, monkeypatch):
