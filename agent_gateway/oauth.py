@@ -96,6 +96,15 @@ def _origin(url):
     return parsed.hostname, parsed.port or 443
 
 
+async def _read_oauth_body(response):
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(body) + len(chunk) > _MAX_OAUTH_RESPONSE:
+            raise Refused("oauth_invalid_response", 400)
+        body.extend(chunk)
+    return bytes(body)
+
+
 async def _oauth_control_response(http, request):
     https_url(str(request.url))
     request.headers["Accept-Encoding"] = "identity"
@@ -104,12 +113,8 @@ async def _oauth_control_response(http, request):
         try:
             if response.headers.get("content-encoding", "identity").lower() != "identity":
                 raise Refused("oauth_invalid_response", 400)
-            body = bytearray()
-            async for chunk in response.aiter_bytes():
-                if len(body) + len(chunk) > _MAX_OAUTH_RESPONSE:
-                    raise Refused("oauth_invalid_response", 400)
-                body.extend(chunk)
-            return httpx2.Response(response.status_code, content=bytes(body), request=request)
+            body = await _read_oauth_body(response)
+            return httpx2.Response(response.status_code, content=body, request=request)
         finally:
             await response.aclose()
 
@@ -405,7 +410,7 @@ class ManagedOAuth(OAuthClientProvider):
 
     async def _handle_token_response(self, response):
         if response.status_code not in (200, 201):
-            raise Refused(self._token_failure(response), 400)
+            raise Refused(self._token_failure(response.content), 400)
         try:
             await super()._handle_token_response(response)
         except Refused:
@@ -414,9 +419,9 @@ class ManagedOAuth(OAuthClientProvider):
             raise Refused("oauth_invalid_response", 400) from None
 
     @staticmethod
-    def _token_failure(response):
+    def _token_failure(body):
         try:
-            code = response.json().get("error")
+            code = json.loads(body).get("error")
         except (ValueError, AttributeError):
             code = None
         return {"invalid_client": "oauth_client_rejected", "unauthorized_client": "oauth_client_rejected",
@@ -497,9 +502,9 @@ class ManagedOAuth(OAuthClientProvider):
                 https_url(str(refresh.url))
                 response = yield refresh
                 if response.status_code != 200:
-                    reason = self._token_failure(response)
                     # Network/provider outages remain retryable, invalid grants do not.
                     if response.status_code in (400, 401, 403):
+                        reason = self._token_failure(await _read_oauth_body(response))
                         record["error"] = "oauth_reauthorization_required" if reason == "oauth_code_rejected" else reason
                         self.vault.save(self.ref)
                     raise Refused(record.get("error") or "oauth_refresh_failed", 401)
