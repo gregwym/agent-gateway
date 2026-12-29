@@ -139,8 +139,12 @@ def _text_part_spec(structure: Any, prefix: str = "") -> list[tuple[str, str, st
     subtype = _text(structure[1]).lower() if len(structure) > 1 else "plain"
     if subtype not in ("plain", "html"):
         return []
-    disposition = _text(structure[9]).lower() if len(structure) > 9 and structure[9] is not None else ""
-    if disposition.startswith("attachment"):
+    disposition = structure[9] if len(structure) > 9 else None
+    if isinstance(disposition, dict):
+        disposition = next(iter(disposition), "")
+    elif isinstance(disposition, (list, tuple)):
+        disposition = disposition[0] if disposition else ""
+    if _text(disposition).split(";", 1)[0].strip().lower() == "attachment":
         return []
     charset = _params(structure[2]).get("charset", "utf-8") or "utf-8"
     encoding = _text(structure[5]).lower() if len(structure) > 5 and structure[5] else "7bit"
@@ -355,7 +359,7 @@ def prepare_send_tool(mail, submission, max_message_bytes=40_000_000):
                 raise ConnectorError("The original message text could not be read. Nothing was sent.", "mail_prepare_failed") from None
             except Exception:
                 raise ConnectorError("The original message text could not be read. Nothing was sent.", "mail_prepare_failed") from None
-        prepared = _mail_send.reply(submission.sender, original, _mail.headers(message), original_subject=str(message.get("Subject", "")),
+        prepared = _mail_send.reply(submission.sender, original, _mail.headers(message, limit=None), original_subject=str(message.get("Subject", "")),
                                     reply_all=args.get("reply_all", True) is not False, quote=quote, body_text=body_text,
                                     own_addresses=[submission.sender, submission.mailbox_login, *args.get("own_addresses", [])],
                                     caller_cc=args.get("cc", []), caller_bcc=args.get("bcc", []),

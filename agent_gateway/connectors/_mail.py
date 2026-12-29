@@ -26,7 +26,7 @@ def parse(raw: bytes) -> EmailMessage:
     return message_from_bytes(raw, policy=policy.default)  # type: ignore[return-value]
 
 
-def headers(message: EmailMessage) -> dict[str, str]:
+def headers(message: EmailMessage, limit: int | None = 2000) -> dict[str, str]:
     out: dict[str, str] = {}
     for name in HEADERS:
         try:
@@ -35,7 +35,9 @@ def headers(message: EmailMessage) -> dict[str, str]:
             continue
         if not values:
             continue
-        value = " ".join(", ".join(values).split())[:2000]
+        value = " ".join(", ".join(values).split())
+        if limit is not None:
+            value = value[:limit]
         if name == "Date":
             try:
                 value = parsedate_to_datetime(value).isoformat()
@@ -54,10 +56,10 @@ def preview(fields: dict[str, str]) -> dict[str, str]:
     return {key: fields[key][:PREVIEW_CHARS] for key in ("from", "subject", "date") if key in fields}
 
 
-def headers_from_pairs(pairs: list[tuple[str, str]]) -> dict[str, str]:
+def headers_from_pairs(pairs: list[tuple[str, str]], limit: int | None = 2000) -> dict[str, str]:
     """The same summary from (name, value) pairs, as a mail API returns them."""
     lines = [f"{name}: {' '.join(str(value).split())}" for name, value in pairs if name.lower() in {h.lower() for h in HEADERS}]
-    return headers(parse(("\r\n".join(lines) + "\r\n\r\n").encode("utf-8")))
+    return headers(parse(("\r\n".join(lines) + "\r\n\r\n").encode("utf-8")), limit=limit)
 
 
 def _decoded(part: EmailMessage) -> str:

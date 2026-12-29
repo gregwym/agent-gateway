@@ -14,6 +14,7 @@ import pytest
 
 from agent_gateway.connectors import _mail_send
 from agent_gateway.connectors._base import ConnectorError
+from agent_gateway.connectors.imap_mail import _pick_text_part, _text_part_spec
 from helpers import TOKEN_A, prepare, running_gateway
 from passkey_helpers import Authenticator, Page, approval_config, request_id_in
 from service_helpers import FakeGoogle, free_port, mail_account
@@ -46,7 +47,8 @@ def make_original(self_addr: str, *, sender="Alice <alice@example.test>",
 
 @asynccontextmanager
 async def reply_mail(tmp_path, monkeypatch, provider="smtp", *, original_factory=None, direct_send=False,
-                     mailbox_email=None, mailbox_aliases=None, send_restriction=None, max_message_bytes=None):
+                     mailbox_email=None, mailbox_aliases=None, send_restriction=None, max_message_bytes=None,
+                     imap_login="account@example.test", smtp_sender=None):
     google = FakeGoogle()
     account = google.add_account(REFRESH_A, CLIENT_ID, CLIENT_SECRET, scope=f"{FakeGoogle.READONLY} {FakeGoogle.SEND}")
     self_addr = SELF[provider]
@@ -54,7 +56,7 @@ async def reply_mail(tmp_path, monkeypatch, provider="smtp", *, original_factory
     original = factory(self_addr)
     google.add_message(REFRESH_A, "a1", original.as_bytes())
     try:
-        with mail_account(tmp_path / "imap", "account@example.test", "fake-app-password") as imap:
+        with mail_account(tmp_path / "imap", imap_login, "fake-app-password") as imap:
             fill(imap, original)
             with direct(imap) as inspect:
                 info = inspect.select_folder("INBOX", readonly=True)
@@ -67,6 +69,8 @@ async def reply_mail(tmp_path, monkeypatch, provider="smtp", *, original_factory
                 raw = approval_config(origin=origin)
                 smtp = extended_connection(imap)
                 smtp["env"].update(SMTP_HOST="localhost", SMTP_PORT=str(smtp_port), SMTP_SECURITY="starttls")
+                if smtp_sender:
+                    smtp["env"].update(SMTP_SENDER=smtp_sender, SMTP_USERNAME="account@example.test")
                 gmail = gmail_connection("gmail-fixture", "person_a", google, "gmail_token_a", "fixture")
                 gmail["env"]["GMAIL_ACCESS"] = "read_send"
                 gmail["tools"].append({"upstream": "send_message", "name": "gmail_send_message"})
@@ -310,13 +314,13 @@ async def test_original_html_charset_missing_body_truncation_and_large_attachmen
         _wire, parsed = parsed_wire(env)
         assert "> 您好，这是中文正文。" in parsed.get_body(("plain",)).get_content().replace("\r\n", "\n")
 
-    # No readable body at all: still send, without a quote, and note it for the approver.
+    # No readable body at all, only a text attachment: still send, without a quote, and note it for the approver.
     def attachment_only(addr):
         out = EmailMessage()
         out["Subject"], out["From"], out["To"], out["Date"], out["Message-ID"] = (
             "Attachment only", "Alice <alice@example.test>", f"{addr}, Bob <bob@example.test>",
             "Tue, 03 Nov 2026 09:30:00 +0000", ORIGINAL_ID)
-        out.add_attachment(b"binary", maintype="application", subtype="octet-stream", filename="only.bin")
+        out.add_attachment(b"ATTACHMENT-ONLY-SECRET", maintype="text", subtype="plain", filename="only.txt")
         return out
     async with reply_mail(tmp_path, monkeypatch, provider, original_factory=attachment_only) as env:
         pending = await env.call({"reply_source": env.source, "text": "No text"})
@@ -359,6 +363,107 @@ async def test_original_html_charset_missing_body_truncation_and_large_attachmen
             assert flags_of(env.imap, "Order #123") == before
         result, _ = await env.finish(pending)
         assert result["structuredContent"]["status"] == "succeeded"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("provider", ["smtp", "gmail"])
+async def test_html_body_with_text_attachment_quotes_the_body_not_the_attachment(tmp_path, monkeypatch, provider):
+    secret = "TEXT-ATTACHMENT-MUST-NOT-BE-QUOTED"
+
+    def original(addr):
+        out = EmailMessage()
+        out["Subject"], out["From"], out["To"], out["Cc"], out["Date"], out["Message-ID"] = (
+            "HTML with text file", "Alice <alice@example.test>", f"Me <{addr}>, Bob <bob@example.test>",
+            "Carol <carol@example.test>", "Tue, 03 Nov 2026 09:30:00 +0000", ORIGINAL_ID)
+        out.set_content("<html><body><p>HTML body, not the attachment.</p></body></html>", subtype="html")
+        out.add_attachment(secret.encode(), maintype="text", subtype="plain", filename="note.txt")
+        return out
+
+    async with reply_mail(tmp_path, monkeypatch, provider, original_factory=original) as env:
+        pending = await env.call({"reply_source": env.source, "text": "Reply"})
+        request_id = request_id_in(pending["content"][0]["text"])
+        draft = (await env.page.view(request_id))[1]["preview"]["mail_send"]
+        assert "> HTML body, not the attachment." in draft["quote_text"]
+        assert secret not in draft["quote_text"]
+        result, _ = await env.finish(pending)
+        assert result["structuredContent"]["status"] == "succeeded"
+        _wire, parsed = parsed_wire(env)
+        plain = parsed.get_body(("plain",)).get_content().replace("\r\n", "\n")
+        assert "> HTML body, not the attachment." in plain and secret not in plain
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("provider", ["smtp", "gmail"])
+async def test_reply_all_uses_untruncated_original_recipient_headers(tmp_path, monkeypatch, provider):
+    to_addrs = [f"to{n:02d}@example.test" for n in range(16)]
+    cc_addrs = [f"cc{n:02d}@example.test" for n in range(16)]
+    to_header = ", ".join(f"Recipient To {n:02d} " + "x" * 120 + f" <{addr}>" for n, addr in enumerate(to_addrs))
+    cc_header = ", ".join(f"Recipient Cc {n:02d} " + "y" * 120 + f" <{addr}>" for n, addr in enumerate(cc_addrs))
+    assert len(to_header) > 2000 and len(cc_header) > 2000
+
+    def original(addr):
+        return make_original(addr, to=f"Me <{addr}>, {to_header}", cc=cc_header)
+
+    async with reply_mail(tmp_path, monkeypatch, provider, original_factory=original) as env:
+        pending = await env.call({"reply_source": env.source, "text": "All recipients"})
+        request_id = request_id_in(pending["content"][0]["text"])
+        draft = (await env.page.view(request_id))[1]["preview"]["mail_send"]
+        assert draft["to"] == ["alice@example.test", *to_addrs]
+        assert draft["cc"] == cc_addrs
+        result, _ = await env.finish(pending)
+        assert result["structuredContent"]["status"] == "succeeded"
+        _wire, parsed = parsed_wire(env)
+        assert addresses(parsed["To"]) == draft["to"]
+        assert addresses(parsed["Cc"]) == draft["cc"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("provider", ["smtp", "gmail"])
+async def test_reply_over_fifty_recipients_reaches_agent_with_reply_all_hint(tmp_path, monkeypatch, provider):
+    to_addrs = [f"many-to{n:02d}@example.test" for n in range(20)]
+    cc_addrs = [f"many-cc{n:02d}@example.test" for n in range(35)]
+    to_header = ", ".join(f"Many To {n:02d} " + "x" * 180 + f" <{addr}>" for n, addr in enumerate(to_addrs))
+    cc_header = ", ".join(f"Many Cc {n:02d} " + "y" * 180 + f" <{addr}>" for n, addr in enumerate(cc_addrs))
+    assert len(to_header) > 2000 and len(cc_header) > 2000
+
+    def original(addr):
+        return make_original(addr, to=f"Me <{addr}>, {to_header}", cc=cc_header)
+
+    async with reply_mail(tmp_path, monkeypatch, provider, original_factory=original) as env:
+        result = await env.call({"reply_source": env.source, "text": "Too many"})
+        assert result.get("isError") is True, result
+        text = result["content"][0]["text"]
+        assert "50" in text and "reply_all=false" in text
+        assert not env.messages and not env.google.sent
+        assert "approvals/r/" not in text
+
+        pending = await env.call({"reply_source": env.source, "text": "Only the sender",
+                                  "reply_all": False, "quote": False})
+        request_id = request_id_in(pending["content"][0]["text"])
+        draft = (await env.page.view(request_id))[1]["preview"]["mail_send"]
+        assert draft["to"] == ["alice@example.test"] and draft["cc"] == [] and draft["bcc"] == []
+        result, _ = await env.finish(pending)
+        assert result["structuredContent"]["status"] == "succeeded"
+
+
+@pytest.mark.anyio
+async def test_imap_non_email_login_is_skipped_when_removing_own_addresses(tmp_path, monkeypatch):
+    def original(_addr):
+        return make_original("alias@example.test", to="Me <alias@example.test>, Bob <bob@example.test>",
+                             cc="Carol <carol@example.test>, Dave <dave@example.test>")
+
+    async with reply_mail(tmp_path, monkeypatch, "smtp", original_factory=original,
+                          imap_login="loginname", smtp_sender="alias@example.test") as env:
+        pending = await env.call({"reply_source": env.source, "text": "Reply from alias"})
+        request_id = request_id_in(pending["content"][0]["text"])
+        draft = (await env.page.view(request_id))[1]["preview"]["mail_send"]
+        assert draft["to"] == ["alice@example.test", "bob@example.test"]
+        assert draft["cc"] == ["carol@example.test", "dave@example.test"]
+        result, _ = await env.finish(pending)
+        assert result["structuredContent"]["status"] == "succeeded"
+        _wire, parsed = parsed_wire(env)
+        assert addresses(parsed["To"]) == ["alice@example.test", "bob@example.test"]
+        assert addresses(parsed["Cc"]) == ["carol@example.test", "dave@example.test"]
 
 
 @pytest.mark.anyio
@@ -481,6 +586,21 @@ def test_reply_all_over_fifty_recipients_rejects_with_reply_all_hint():
     with pytest.raises(ConnectorError) as failure:
         _prepared(headers={"to": many, "cc": many.replace("user", "copy")})
     assert failure.value.code == "smtp_recipient_limit" and "reply_all=false" in str(failure.value)
+
+
+def test_imap_bodystructure_skips_text_attachments_with_tuple_or_string_disposition():
+    html_body = (b"text", b"html", (b"charset", b"utf-8"), None, None, b"7bit", 42, 1, None, None, None, None)
+    attachments = [
+        (b"text", b"plain", (b"charset", b"utf-8"), None, None, b"base64", 20, 1, None,
+         (b"attachment", (b"filename", b"note.txt")), None, None),
+        (b"text", b"plain", (b"charset", b"utf-8"), None, None, b"base64", 20, 1, None,
+         b'attachment; filename="note.txt"', None, None),
+    ]
+    for attachment in attachments:
+        structure = ([attachment, html_body], b"mixed", (b"boundary", b"x"), None, None, None)
+        parts = _text_part_spec(structure)
+        assert parts == [("html", "2", "utf-8", "7bit", "html")]
+        assert _pick_text_part(structure) == ("html", "2", "utf-8", "7bit")
 
 
 def test_quote_format_truncation_and_html_escaping():

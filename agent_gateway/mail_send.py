@@ -52,11 +52,9 @@ async def prepare(gateway, client_id, principal, route, arguments):
         raise ConnectorError("The mail sender or original could not be checked. Nothing was sent.", "mail_prepare_failed") from None
     if result.is_error:
         code = (result.meta or {}).get("agw_error") or "mail_prepare_failed"
-        if code not in {"reply_source_changed", "mail_reply_address_invalid", "mail_reply_headers_invalid",
-                        "mail_scope_denied", "smtp_invalid_address", "gmail_message_missing",
-                        "imap_uidvalidity_changed", "imap_uidvalidity_missing",
-                        "gmail_authorization_rejected", "gmail_scope_mismatch", "imap_credentials_rejected"}:
-            code = "mail_prepare_failed"
+        if code == "smtp_recipient_limit":
+            hint = " Set reply_all=false to reply only to the sender." if replying else ""
+            raise ConnectorError("Use between 1 and 50 recipients in total." + hint, code)
         raise ConnectorError("The mail sender or original could not be checked. Nothing was sent.", code)
     value = data(result)
     if not isinstance(value.get("from"), str):

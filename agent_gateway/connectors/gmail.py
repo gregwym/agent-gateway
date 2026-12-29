@@ -361,7 +361,7 @@ def prepare_send_tool(gmail, max_message_bytes=40_000_000):
         raw_date = next((value for name, value in pairs if name.lower() == "date"), None)
         quote = args.get("quote", True) is not False
         text = body_text(source["id"]) if quote else None
-        return _mail_send.reply(sender, source, _mail.headers_from_pairs(pairs),
+        return _mail_send.reply(sender, source, _mail.headers_from_pairs(pairs, limit=None),
                                 original_subject=str(original.get("Subject", "")), thread_id=str(message.get("threadId", "")),
                                 reply_all=args.get("reply_all", True) is not False, quote=quote, body_text=text,
                                 own_addresses=[sender, *args.get("own_addresses", [])],

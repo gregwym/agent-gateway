@@ -195,8 +195,14 @@ def reply(sender, source, headers, *, original_subject, thread_id=None, reply_al
     if len(subject) > 998 or len(reference) > 998:
         raise ConnectorError("The original reply headers exceed the supported length.", "mail_reply_headers_invalid")
 
-    own_values = [address(v) for v in [sender, *own_addresses] if isinstance(v, str) and v]
-    own = {v.casefold() for v in own_values}
+    own = {address(sender).casefold()}
+    for value in own_addresses:
+        if not isinstance(value, str) or not value:
+            continue
+        try:
+            own.add(address(value).casefold())
+        except ConnectorError:
+            continue
     explicit_cc = [address(v) for v in caller_cc]
     explicit_bcc = [address(v) for v in caller_bcc]
     hide_my_email = source.get("hide_my_email", False) is True
