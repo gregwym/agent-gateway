@@ -8,6 +8,8 @@ from email.headerregistry import Address
 from email.message import EmailMessage
 from email.parser import Parser
 from email import policy
+from email.utils import getaddresses
+from html import escape
 
 from ._base import ConnectorError, integer, plain, string
 
@@ -15,6 +17,8 @@ PREPARE = "prepare_mail_send"
 ARGUMENT = "_gateway_mail_send"
 DATA_TIMEOUT = 600
 SEND_TIMEOUT = 900
+QUOTE_LIMIT = 200_000
+QUOTE_TRUNCATED = "[Quoted message truncated]"
 
 
 def address(value):
@@ -50,12 +54,24 @@ def properties(kind):
             "subject": string("Subject for a new message; omitted for a reply.", 998),
             "text": {"type": "string", "maxLength": 200000},
             "html": {"type": "string", "maxLength": 200000}, "reply_source": source_schema(kind),
+            "reply_all": {"type": "boolean", "default": True,
+                          "description": "For replies, default true: To is the reply address plus the original To, and Cc is the original Cc plus your cc, leaving out your own addresses. Set false to reply only to the one reply address. Has no effect on new messages."},
+            "quote": {"type": "boolean", "default": True,
+                      "description": "For replies, default true: append the original message's text below yours as a quoted block. Set false for only your own text. Has no effect on new messages."},
             "attachments": {"type": "array", "default": [], "description": "Ordinary file attachments, bound to this message approval.",
                             "items": {"type": "object", "additionalProperties": False,
                                       "required": ["filename", "content_base64"], "properties": {
                                           "filename": {"type": "string", "minLength": 1},
                                           "content_base64": {"type": "string", "description": "Base64 file bytes; empty for an empty file."},
                                           "content_type": {"type": "string", "default": "application/octet-stream"}}}}}
+
+
+def prepare_schema(kind):
+    """For the gateway-only prepare tool; none of these extra fields are exposed to Agents."""
+    addresses = {"type": "array", "items": string("Bare email address.", 254)}
+    return {"reply_source": source_schema(kind), "reply_all": {"type": "boolean", "default": True},
+            "quote": {"type": "boolean", "default": True}, "cc": addresses, "bcc": addresses,
+            "own_addresses": addresses, "auto_recipients": {"type": "boolean", "default": True}}
 
 
 def attachment(entry):
@@ -101,7 +117,64 @@ def new(sender, args):
             "subject": plain(args["subject"])}
 
 
-def reply(sender, source, headers, *, original_subject, thread_id=None):
+def _header_addresses(value, own, skipped):
+    if not isinstance(value, str) or not value.strip():
+        return []
+    try:
+        pairs = getaddresses([value])
+    except (ValueError, TypeError):
+        skipped[0] += 1
+        return []
+    out = []
+    for _name, raw in pairs:
+        if not raw:
+            skipped[0] += 1
+            continue
+        try:
+            parsed = address(raw)
+        except ConnectorError:
+            skipped[0] += 1
+            continue
+        if parsed.casefold() in own:
+            continue
+        out.append(parsed)
+    return out
+
+
+def _dedupe(groups):
+    seen, result = set(), {}
+    for name in ("to", "cc", "bcc"):
+        values = []
+        for item in groups.get(name, []):
+            key = item.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            values.append(item)
+        result[name] = values
+    return result
+
+
+def quote_block(headers, body, *, quote_date=None, quote_from=None):
+    """The original text as a conventional reply quote, bounded to QUOTE_LIMIT characters."""
+    if not isinstance(body, str):
+        return ""
+    text = body.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    if not text.strip():
+        return ""
+    date = " ".join(str(quote_date if quote_date is not None else headers.get("date", "")).split())
+    sender = " ".join(str(quote_from if quote_from is not None else headers.get("from", "")).split())
+    quoted = "\n".join("> " + line for line in text.split("\n"))
+    result = f"On {date}, {sender} wrote:\n{quoted}"
+    if len(result) > QUOTE_LIMIT:
+        tail = "\n" + QUOTE_TRUNCATED
+        result = result[:max(0, QUOTE_LIMIT - len(tail))] + tail
+    return result
+
+
+def reply(sender, source, headers, *, original_subject, thread_id=None, reply_all=True, quote=True,
+          body_text=None, own_addresses=(), caller_cc=(), caller_bcc=(), auto_recipients=True,
+          quote_date=None, quote_from=None):
     message_id = headers.get("message_id", "")
     if message_id != source["message_id"] or not re.fullmatch(r"<[^<>\s]+@[^<>\s]+>", message_id):
         raise ConnectorError("The original Message-ID changed or cannot be used for a reply.", "reply_source_changed")
@@ -121,6 +194,50 @@ def reply(sender, source, headers, *, original_subject, thread_id=None):
     subject = plain(original_subject.replace("\t", " "))
     if len(subject) > 998 or len(reference) > 998:
         raise ConnectorError("The original reply headers exceed the supported length.", "mail_reply_headers_invalid")
+
+    own = {address(sender).casefold()}
+    for value in own_addresses:
+        if not isinstance(value, str) or not value:
+            continue
+        try:
+            own.add(address(value).casefold())
+        except ConnectorError:
+            continue
+    explicit_cc = [address(v) for v in caller_cc]
+    explicit_bcc = [address(v) for v in caller_bcc]
+    hide_my_email = source.get("hide_my_email", False) is True
+    quote_enabled = bool(quote)
+    effective_reply_all = bool(reply_all) and bool(auto_recipients) and not hide_my_email
+    notes = []
+    skipped = [0]
+    if hide_my_email:
+        notes.append("hide_my_email")
+    if not auto_recipients:
+        notes.append("cc_restricted")
+    if effective_reply_all:
+        original_to = _header_addresses(headers.get("to", ""), own, skipped)
+        original_cc = _header_addresses(headers.get("cc", ""), own, skipped)
+        to = [recipient] if recipient.casefold() not in own else []
+        to.extend(original_to)
+        cc = list(original_cc) + explicit_cc
+        bcc = list(explicit_bcc)
+        if not to:
+            if cc:
+                to, cc = cc, []
+            else:
+                to = [recipient]
+        if skipped[0]:
+            notes.append(f"skipped_recipients:{skipped[0]}")
+    else:
+        to, cc, bcc = [recipient], explicit_cc, explicit_bcc
+    groups = _dedupe({"to": to, "cc": cc, "bcc": bcc})
+    if sum(len(v) for v in groups.values()) > 50:
+        raise ConnectorError("Use between 1 and 50 recipients in total. Set reply_all=false to reply only to the sender.", "smtp_recipient_limit")
+
+    quote_text = quote_block(headers, body_text, quote_date=quote_date, quote_from=quote_from) if quote_enabled else ""
+    if quote_enabled and not quote_text:
+        notes.append("no_quote_text")
+
     original = {**source, "message_id": message_id, "in_reply_to": message_id, "references": reference,
                 "from": headers.get("from", ""), "subject": subject, "date": headers.get("date", ""),
                 "recipient_source": "Reply-To" if field == "reply_to" else "From"}
@@ -128,7 +245,9 @@ def reply(sender, source, headers, *, original_subject, thread_id=None):
         if not re.fullmatch(r"[0-9a-fA-F]{1,32}", thread_id):
             raise ConnectorError("Gmail did not provide the original thread id.", "mail_reply_headers_invalid")
         original["thread_id"] = thread_id
-    return {"mode": "reply", "from": address(sender), "to": [recipient], "subject": subject, "reply": original}
+    return {"mode": "reply", "from": address(sender), "to": groups["to"], "cc": groups["cc"], "bcc": groups["bcc"],
+            "subject": subject, "reply": original, "reply_all": effective_reply_all, "quote": quote_enabled,
+            "quote_text": quote_text, "notes": notes, "own_addresses": sorted(own)}
 
 
 def message(sender, args):
@@ -137,7 +256,10 @@ def message(sender, args):
     metadata = [item[1] for item in attachments]
     prepared = args.get(ARGUMENT)
     if replying:
-        if not isinstance(prepared, dict) or prepared.get("mode") != "reply":
+        if (not isinstance(prepared, dict) or prepared.get("mode") != "reply"
+                or not isinstance(prepared.get("to"), list)):
+            raise ConnectorError("Replies must be prepared and bound by the gateway.", "mail_reply_not_prepared")
+        if not isinstance(prepared.get("quote_text", ""), str):
             raise ConnectorError("Replies must be prepared and bound by the gateway.", "mail_reply_not_prepared")
     else:
         current = new(sender, args)
@@ -150,10 +272,16 @@ def message(sender, args):
         raise ConnectorError("The attachments changed after approval. Nothing was sent.", "reply_source_changed")
     if prepared["from"] != address(sender):
         raise ConnectorError("The sender changed after the request was prepared.", "reply_source_changed")
-    groups = {key: [address(v) for v in (prepared["to"] if key == "to" else args.get(key, []))]
-              for key in ("to", "cc", "bcc")}
+    if replying:
+        groups = {key: [address(v) for v in prepared.get(key, [])] for key in ("to", "cc", "bcc")}
+        quote_text = prepared.get("quote_text", "")
+    else:
+        groups = {key: [address(v) for v in (prepared["to"] if key == "to" else args.get(key, []))]
+                  for key in ("to", "cc", "bcc")}
+        quote_text = ""
     if not 1 <= len({v for values in groups.values() for v in values}) <= 50:
-        raise ConnectorError("Use between 1 and 50 recipients in total.", "smtp_recipient_limit")
+        hint = " Set reply_all=false to reply only to the sender." if replying else ""
+        raise ConnectorError("Use between 1 and 50 recipients in total." + hint, "smtp_recipient_limit")
     msg = EmailMessage()
     msg["From"], msg["Subject"] = sender, plain(prepared["subject"])
     for key, values in groups.items():
@@ -162,9 +290,13 @@ def message(sender, args):
     if replying:
         original = prepared["reply"]
         msg["In-Reply-To"], msg["References"] = plain(original["in_reply_to"]), plain(original["references"])
-    msg.set_content(args["text"])
+    body = args["text"] + ("\n\n" + quote_text if quote_text else "")
+    msg.set_content(body)
     if args.get("html"):
-        msg.add_alternative(args["html"], subtype="html")
+        html = args["html"]
+        if quote_text:
+            html += "\n<blockquote>" + escape(quote_text).replace("\n", "<br>\n") + "</blockquote>"
+        msg.add_alternative(html, subtype="html")
     for raw, meta in attachments:
         # Treat every input as opaque file bytes, including declared composite types.
         msg.add_attachment(raw, maintype="application", subtype="octet-stream", filename=meta["filename"])

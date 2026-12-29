@@ -36,6 +36,12 @@ async def prepare(gateway, client_id, principal, route, arguments):
         if not gateway._can_read(who, route.conn, [("get_message", [read])]):
             raise ConnectorError("The Agent must be allowed to read the original before replying.", "mail_reply_read_denied")
         wanted["reply_source"] = source
+        wanted["reply_all"] = arguments.get("reply_all", True) is not False
+        wanted["quote"] = arguments.get("quote", True) is not False
+        wanted["cc"] = arguments.get("cc", [])
+        wanted["bcc"] = arguments.get("bcc", [])
+        wanted["own_addresses"] = [value for value in [route.conn.mailbox_email, *route.conn.mailbox_aliases] if value]
+        wanted["auto_recipients"] = not ("cc" in route.tool.pin or "cc" in route.tool.allow_values)
         scope = route.conn.mailbox_access.get(client_id)
         if scope is not None:
             wanted[SCOPE] = scope
@@ -46,6 +52,9 @@ async def prepare(gateway, client_id, principal, route, arguments):
         raise ConnectorError("The mail sender or original could not be checked. Nothing was sent.", "mail_prepare_failed") from None
     if result.is_error:
         code = (result.meta or {}).get("agw_error") or "mail_prepare_failed"
+        if code == "smtp_recipient_limit":
+            hint = " Set reply_all=false to reply only to the sender." if replying else ""
+            raise ConnectorError("Use between 1 and 50 recipients in total." + hint, code)
         raise ConnectorError("The mail sender or original could not be checked. Nothing was sent.", code)
     value = data(result)
     if not isinstance(value.get("from"), str):

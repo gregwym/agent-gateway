@@ -30,6 +30,7 @@ button:disabled { opacity: 0.5; }
 
 .mail h2 { font-size: 1rem; margin: 0 0 .6rem; }
 .mail dl + dl, .mail h2:not(:first-child), .mail details { margin-top: .8rem; }
-.mail-body, .mail dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mail-body, .mail dd, .mail-quote { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mail-quote { border-left: 3px solid var(--line); padding-left: .75rem; color: var(--muted); }
 .mail summary { cursor: pointer; }
 .mail details pre { margin-top: .5rem; }

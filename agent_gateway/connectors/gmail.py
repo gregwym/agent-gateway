@@ -317,13 +317,30 @@ def build_tools(gmail: Gmail, max_message_bytes: int, max_attachment_bytes: int,
     tools.extend(_gmail_ops.tools(gmail, message_id, organize=can_organize(access)))
     if can_send(access):
         tools.extend([
-            Tool("send_message", "Send a new email with to, subject and text, or reply with reply_source and text. The gateway derives and binds recipients, subject and Gmail thread from the original. Accepted means submission, not delivery. Check Sent before retrying an unknown outcome. Optional attachments carry Base64 file bytes and are included in the same approval.",
+            Tool("send_message", "Send a new email with to, subject and text, or reply with reply_source and text. The gateway derives and binds recipients, subject and Gmail thread from the original. Replies default to reply_all=true (Reply-To or From, plus the original To; Cc adds the original Cc plus your cc; your own addresses are left out) and quote=true (the original text below yours). Set reply_all=false to reply to one address, quote=false for no quote. Hide My Email replies go only to the relay address. Accepted means submission, not delivery. Check Sent before retrying an unknown outcome. Optional attachments carry Base64 file bytes and are included in the same approval.",
                  lambda args: gmail.send(args), _mail_send.properties("gmail"), ("text",), read_only=False),
         ])
     return tools
 
 
-def prepare_send_tool(gmail):
+def prepare_send_tool(gmail, max_message_bytes=40_000_000):
+    def body_text(message_id):
+        try:
+            raw_message = gmail.get(f"messages/{message_id}", [("format", "raw")])
+            if raw_message.get("id") != message_id:
+                raise ConnectorError("The original is no longer available.", "reply_source_changed")
+            size = raw_message.get("sizeEstimate")
+            if isinstance(size, int) and size > max_message_bytes:
+                raise ConnectorError(f"The message is larger than the limit of {max_message_bytes} bytes.")
+            raw = base64.urlsafe_b64decode(str(raw_message["raw"]) + "==")
+            return _mail.body(_mail.parse(raw), "text")
+        except ConnectorError as exc:
+            if exc.code == "reply_source_changed":
+                raise
+            raise ConnectorError("The original message text could not be read. Nothing was sent.", "mail_prepare_failed") from None
+        except (KeyError, ValueError, TypeError):
+            raise ConnectorError("The original message text could not be read. Nothing was sent.", "mail_prepare_failed") from None
+
     def prepare_send(args):
         sender = email_address(gmail.get("profile").get("emailAddress"))
         if not sender:
@@ -340,11 +357,20 @@ def prepare_send_tool(gmail):
         pairs = [(str(h.get("name", "")), str(h.get("value", ""))) for h in message.get("payload", {}).get("headers", [])]
         subject = next((value for name, value in pairs if name.lower() == "subject"), "")
         original = _mail.parse(("Subject: " + subject + "\r\n\r\n").encode("utf-8"))
-        return _mail_send.reply(sender, source, _mail.headers_from_pairs(pairs),
-                                original_subject=str(original.get("Subject", "")), thread_id=str(message.get("threadId", "")))
+        raw_from = next((value for name, value in pairs if name.lower() == "from"), None)
+        raw_date = next((value for name, value in pairs if name.lower() == "date"), None)
+        quote = args.get("quote", True) is not False
+        text = body_text(source["id"]) if quote else None
+        return _mail_send.reply(sender, source, _mail.headers_from_pairs(pairs, limit=None),
+                                original_subject=str(original.get("Subject", "")), thread_id=str(message.get("threadId", "")),
+                                reply_all=args.get("reply_all", True) is not False, quote=quote, body_text=text,
+                                own_addresses=[sender, *args.get("own_addresses", [])],
+                                caller_cc=args.get("cc", []), caller_bcc=args.get("bcc", []),
+                                auto_recipients=args.get("auto_recipients", True) is not False,
+                                quote_from=raw_from, quote_date=raw_date)
 
     return Tool(_mail_send.PREPARE, "For the gateway only: prepare the current sender and original reply thread. Not offered to Agents.",
-                prepare_send, {"reply_source": _mail_send.source_schema("gmail")})
+                prepare_send, _mail_send.prepare_schema("gmail"))
 
 
 def _message_id(value: Any) -> str:
@@ -381,14 +407,16 @@ def main() -> None:
     events = from_environment(lambda: GmailSource(gmail))  # only when the gateway configured mail_events
     if events:
         events.start()
+    max_message_bytes = int(setting("GMAIL_MAX_MESSAGE_BYTES", "40000000"))
+    max_attachment_bytes = int(setting("GMAIL_MAX_ATTACHMENT_BYTES", "5000000"))
     serve(
         "gmail",
         build_tools(
             gmail,
-            max_message_bytes=int(setting("GMAIL_MAX_MESSAGE_BYTES", "40000000")),
-            max_attachment_bytes=int(setting("GMAIL_MAX_ATTACHMENT_BYTES", "5000000")),
+            max_message_bytes=max_message_bytes,
+            max_attachment_bytes=max_attachment_bytes,
             access=access,
-        ) + [_gmail_ops.preview_tool(gmail, string("Message id.", 32, _ID)), *([prepare_send_tool(gmail)] if can_send(access) else [])],  # served, never part of the Agent catalog
+        ) + [_gmail_ops.preview_tool(gmail, string("Message id.", 32, _ID)), *([prepare_send_tool(gmail, max_message_bytes)] if can_send(access) else [])],  # served, never part of the Agent catalog
         mail_kind="gmail",
     )
 

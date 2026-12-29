@@ -194,6 +194,23 @@ function mailDetails(parent, label, value) {
   el(details, 'pre', value);
 }
 
+function mailNote(note) {
+  if (note.startsWith('skipped_recipients:')) {
+    const count = note.slice('skipped_recipients:'.length);
+    return mailLabel(`Skipped ${count} original recipient item(s) without a usable email address.`, `已跳过原信中 ${count} 个无法解析为邮箱地址的项。`);
+  }
+  if (note === 'hide_my_email') return mailLabel(
+    'Hide My Email reply: sent only to the original relay address; no other original recipients were added.',
+    'Hide My Email 回复：仅发送到原来的中转地址，未加入原信的其他收件人。');
+  if (note === 'cc_restricted') return mailLabel(
+    "Cc is fixed or restricted on this tool, so original recipients were not added automatically; only the reply address is used.",
+    '此工具的抄送被管理员固定或限定，未自动加入原信的其他收件人，仅使用回复地址。');
+  if (note === 'no_quote_text') return mailLabel(
+    'The original message has no readable text, so no quote was added.',
+    '原信没有可读文字，未添加引用。');
+  return null;
+}
+
 function showMailDraft(draft, args) {
   const reply = draft.reply;
   if (reply) {
@@ -209,15 +226,32 @@ function showMailDraft(draft, args) {
   el(card, 'h2', draft.mode === 'reply' ? mailLabel('Your reply', '将发送的回复') : mailLabel('New message', '将发送的邮件'));
   const fields = el(card, 'dl');
   row(fields, mailLabel('From', '发件人'), draft.from);
-  for (const [label, addresses] of [['To', draft.to], ['Cc', args.cc], ['Bcc', args.bcc]]) {
+  const cc = draft.mode === 'reply' ? draft.cc : args.cc;
+  const bcc = draft.mode === 'reply' ? draft.bcc : args.bcc;
+  for (const [label, addresses] of [['To', draft.to], ['Cc', cc], ['Bcc', bcc]]) {
     if (addresses?.length) row(fields, label, addresses.join('\n'));
   }
-  if (args.bcc?.length) el(card, 'p', mailLabel('Other recipients cannot see the Bcc list.', '其他收件人看不到密送（Bcc）名单。'), 'muted');
+  if (bcc?.length) el(card, 'p', mailLabel('Other recipients cannot see the Bcc list.', '其他收件人看不到密送（Bcc）名单。'), 'muted');
+  for (const note of draft.notes || []) {
+    const text = mailNote(note);
+    if (text) el(card, 'p', text, 'muted mail-note');
+  }
   const subject = el(card, 'dl');
   row(subject, mailLabel('Subject', '主题'), draft.subject || t('no_subject'));
   if (args.text) {
     el(card, 'h2', mailLabel('Message body', '正文'));
     el(card, 'div', args.text, 'mail-body');
+  }
+  if (draft.quote_text) {
+    const label = mailLabel('Quoted original', '引用的原文');
+    if (draft.quote_text.length > 2000) {
+      const details = el(card, 'details', undefined, 'mail-quote-details');
+      el(details, 'summary', label + mailLabel(` (${draft.quote_text.length} characters)`, `（${draft.quote_text.length} 字符）`));
+      el(details, 'div', draft.quote_text, 'mail-quote');
+    } else {
+      el(card, 'h2', label);
+      el(card, 'div', draft.quote_text, 'mail-quote');
+    }
   }
   if (args.html) mailDetails(card, mailLabel('Also contains HTML (source only)', '另含 HTML 版本（仅显示源码）'), args.html);
   if (draft.attachments?.length) {
