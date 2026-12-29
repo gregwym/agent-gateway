@@ -138,3 +138,62 @@ async def test_sent_receipt_labels_the_snapshot_after_filing_and_expiry(tmp_path
                 assert len(env.messages) == 1 and len(copies_of(env.imap, message_id)["Sent"]) == 1
             finally:
                 await browser.close()
+
+
+@pytest.mark.parametrize("provider", ["smtp", "gmail"])
+async def test_reply_all_and_quote_approval_page_matches_final_mime_on_desktop_and_mobile(tmp_path, monkeypatch, provider):
+    import os
+    from pathlib import Path
+    from test_mail_reply_all_quote import make_original, parsed_wire, reply_mail
+
+    def original(addr):
+        return make_original(addr, to=f"Me <{addr}>, Bob <bob@example.test>, undisclosed-recipients:;")
+    async with reply_mail(tmp_path, monkeypatch, provider, original_factory=original) as env:
+        pending = await env.call({"reply_source": env.source, "text": "My reply\n第二行"})
+        request_id = request_id_in(pending["content"][0]["text"])
+        view = (await env.page.view(request_id))[1]
+        draft = view["preview"]["mail_send"]
+        async with playwright.async_playwright() as driver:
+            browser = await driver.chromium.launch()
+            try:
+                for viewport_name, viewport in (("desktop", {"width": 1280, "height": 900}),
+                                                ("mobile", {"width": 390, "height": 844})):
+                    for locale in ("en-US", "zh-CN"):
+                        page = await browser.new_page(locale=locale, viewport=viewport)
+                        errors = []
+                        page.on("pageerror", lambda error: errors.append(str(error)))
+                        await page.goto(env.origin + "/approvals/r/" + request_id)
+                        await playwright.expect(page.locator(".mail-body")).to_have_text("My reply\n第二行")
+                        await playwright.expect(page.locator(".mail-quote")).to_contain_text("> Original line 1\n> Original line 2")
+                        draft_card = page.locator("section.card.mail").nth(1)
+                        text = await draft_card.inner_text()
+                        for address in draft["to"] + draft["cc"]:
+                            assert address in text
+                        assert "bob@example.test" in text and "carol@example.test" in text and "dave@example.test" in text
+                        assert "blind" not in text
+                        if locale == "zh-CN":
+                            assert "引用的原文" in text
+                            assert "已跳过原信中 1 个无法解析为邮箱地址的项" in text
+                        else:
+                            assert "Quoted original" in text
+                            assert "Skipped 1 original recipient item(s)" in text
+                        assert await page.locator(".mail img,.mail script").count() == 0
+                        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                        if directory := os.environ.get("AGW_TEST_ARTIFACTS"):
+                            output = Path(directory)
+                            output.mkdir(parents=True, exist_ok=True)
+                            await page.screenshot(path=str(output / f"reply-all-quote-{viewport_name}-{locale}.png"), full_page=True)
+                        assert not errors
+                        await page.close()
+                result, _ = await env.finish(pending)
+                assert result["structuredContent"]["status"] == "succeeded"
+                _wire, parsed = parsed_wire(env)
+                from email.utils import getaddresses
+                from email.parser import BytesParser
+                from email import policy
+                assert [addr for _n, addr in getaddresses([parsed["To"]])] == draft["to"]
+                assert [addr for _n, addr in getaddresses([parsed["Cc"]])] == draft["cc"]
+                body = parsed.get_body(("plain",)).get_content().replace("\r\n", "\n").rstrip("\n")
+                assert body == "My reply\n第二行\n\n" + draft["quote_text"]
+            finally:
+                await browser.close()

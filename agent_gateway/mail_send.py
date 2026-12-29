@@ -36,6 +36,12 @@ async def prepare(gateway, client_id, principal, route, arguments):
         if not gateway._can_read(who, route.conn, [("get_message", [read])]):
             raise ConnectorError("The Agent must be allowed to read the original before replying.", "mail_reply_read_denied")
         wanted["reply_source"] = source
+        wanted["reply_all"] = arguments.get("reply_all", True) is not False
+        wanted["quote"] = arguments.get("quote", True) is not False
+        wanted["cc"] = arguments.get("cc", [])
+        wanted["bcc"] = arguments.get("bcc", [])
+        wanted["own_addresses"] = [value for value in [route.conn.mailbox_email, *route.conn.mailbox_aliases] if value]
+        wanted["auto_recipients"] = not ("cc" in route.tool.pin or "cc" in route.tool.allow_values)
         scope = route.conn.mailbox_access.get(client_id)
         if scope is not None:
             wanted[SCOPE] = scope
@@ -46,6 +52,11 @@ async def prepare(gateway, client_id, principal, route, arguments):
         raise ConnectorError("The mail sender or original could not be checked. Nothing was sent.", "mail_prepare_failed") from None
     if result.is_error:
         code = (result.meta or {}).get("agw_error") or "mail_prepare_failed"
+        if code not in {"reply_source_changed", "mail_reply_address_invalid", "mail_reply_headers_invalid",
+                        "mail_scope_denied", "smtp_invalid_address", "gmail_message_missing",
+                        "imap_uidvalidity_changed", "imap_uidvalidity_missing",
+                        "gmail_authorization_rejected", "gmail_scope_mismatch", "imap_credentials_rejected"}:
+            code = "mail_prepare_failed"
         raise ConnectorError("The mail sender or original could not be checked. Nothing was sent.", code)
     value = data(result)
     if not isinstance(value.get("from"), str):

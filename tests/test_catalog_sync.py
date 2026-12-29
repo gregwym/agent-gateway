@@ -158,3 +158,33 @@ def test_generated_names_do_not_collide_or_reassign_old_authorizations(tmp_path)
     names = [t.name for c in after.connections for t in c.tools]
     assert len(names) == len(set(names)) == 22
     assert all(Policy(after).effect('person_a', t.name, 'agent-a') == 'deny' for t in after.connections[1].tools)
+
+
+def test_existing_send_tool_gains_reply_all_and_quote_without_a_new_grant(tmp_path):
+    raw = approval_config()
+    raw['connections'] = [{
+        'id': 'mail', 'service': 'imap-mail', 'account': 'fake', 'owner': 'person_a', 'transport': 'stdio',
+        'command': [sys.executable, '-m', 'agent_gateway.connectors.imap_mail'],
+        'env': {'IMAP_HOST': '127.0.0.1', 'IMAP_PORT': '1', 'IMAP_USERNAME': 'fake@example.test'},
+        'secret_env': {'IMAP_PASSWORD': 'mail_password'},
+        'tools': [{'upstream': 'send_message', 'name': 'old_send'}],
+    }]
+    raw['policy'] = [{'principals': ['person_a'], 'connection': 'mail', 'tools': ['old_send'], 'effect': 'approval_required'}]
+    path = write_config(tmp_path, raw, secrets={'mail_password': 'fake-password'})
+    cfg = load_config(path)
+    manifest = catalog_sync.bundled_manifest(cfg.connections[0])
+    old = copy.deepcopy(manifest['send_message']['definition'])
+    old['description'] = 'Old send description without the reply options.'
+    for key in ('reply_all', 'quote'):
+        old['inputSchema']['properties'].pop(key, None)
+    lock = Lock()
+    lock.put('mail', old)
+    upgraded, new_lock, metadata, reports = catalog_sync.sync_catalog(cfg, lock)
+    assert reports['mail']['automatic'] and reports['mail']['issues'] == []
+    assert reports['mail']['updated'] == ['old_send']
+    definition = new_lock.get('mail', 'send_message')['definition']
+    properties = definition['inputSchema']['properties']
+    assert properties['reply_all']['type'] == 'boolean' and properties['reply_all']['default'] is True
+    assert properties['quote']['type'] == 'boolean' and properties['quote']['default'] is True
+    assert Policy(upgraded).effect('person_a', 'old_send', 'agent-a') == 'approval_required'
+    assert upgraded.connections[0].tools[0].name == 'old_send'

@@ -110,6 +110,63 @@ def _flags(flags: Any) -> list[str]:
     return sorted(flag.decode("ascii", "replace") if isinstance(flag, bytes) else str(flag) for flag in flags or ())
 
 
+def _text(value: Any) -> str:
+    return value.decode("ascii", "replace") if isinstance(value, bytes) else str(value or "")
+
+
+def _params(value: Any) -> dict[str, str]:
+    if isinstance(value, dict):
+        return {str(k).lower(): str(v) for k, v in value.items()}
+    out: dict[str, str] = {}
+    if isinstance(value, (list, tuple)):
+        for index in range(0, len(value) - 1, 2):
+            out[_text(value[index]).lower()] = _text(value[index + 1])
+    return out
+
+
+def _text_part_spec(structure: Any, prefix: str = "") -> list[tuple[str, str, str, str, str]]:
+    """(subtype, section, charset, encoding, position) for readable inline text parts, in document order."""
+    if not isinstance(structure, (list, tuple)) or not structure:
+        return []
+    if isinstance(structure[0], (list, tuple)):
+        found: list[tuple[str, str, str, str, str]] = []
+        for index, child in enumerate(structure[0], 1):
+            section = f"{prefix}.{index}" if prefix else str(index)
+            found.extend(_text_part_spec(child, section))
+        return found
+    if _text(structure[0]).lower() != "text":
+        return []
+    subtype = _text(structure[1]).lower() if len(structure) > 1 else "plain"
+    if subtype not in ("plain", "html"):
+        return []
+    disposition = _text(structure[9]).lower() if len(structure) > 9 and structure[9] is not None else ""
+    if disposition.startswith("attachment"):
+        return []
+    charset = _params(structure[2]).get("charset", "utf-8") or "utf-8"
+    encoding = _text(structure[5]).lower() if len(structure) > 5 and structure[5] else "7bit"
+    return [(subtype, prefix or "1", charset, encoding, subtype)]
+
+
+def _pick_text_part(structure: Any) -> tuple[str, str, str, str] | None:
+    parts = _text_part_spec(structure)
+    for wanted in ("plain", "html"):
+        for subtype, section, charset, encoding, _ in parts:
+            if subtype == wanted:
+                return subtype, section, charset, encoding
+    return None
+
+
+def _decode_text_part(payload: bytes, subtype: str, charset: str, encoding: str) -> str:
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", charset):
+        charset = "utf-8"
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", encoding):
+        encoding = "7bit"
+    head = (f"Content-Type: text/{subtype}; charset={charset}\r\n"
+            f"Content-Transfer-Encoding: {encoding}\r\n\r\n").encode("ascii")
+    return _mail.body(_mail.parse(head + payload), "text")
+
+
 def _summary(mailbox: str, uid: int, data: dict[bytes, Any], message: Any = None) -> dict[str, Any]:
     if message is None:
         raw = next((value for key, value in data.items() if key.startswith(b"BODY[HEADER.FIELDS")), b"")
@@ -244,7 +301,7 @@ def build_tools(mail: Mailbox, max_message_bytes: int, max_attachment_bytes: int
     ] + additional_tools(mail, max_message_bytes, _summary, _HEADER_FETCH) + smtp_tools(submission)
 
 
-def prepare_send_tool(mail, submission):
+def prepare_send_tool(mail, submission, max_message_bytes=40_000_000):
     from ._mail_scope import ARGUMENT, check_source
 
     def prepare_send(args):
@@ -255,6 +312,7 @@ def prepare_send_tool(mail, submission):
         scoped = {**source, **({ARGUMENT: args[ARGUMENT]} if ARGUMENT in args else {})}
         check_source(scoped, args.get(ARGUMENT))
         mailbox = source.get("mailbox", "INBOX")
+        quote = args.get("quote", True) is not False
 
         def read(client):
             select(client, mailbox, source["uidvalidity"])
@@ -266,12 +324,48 @@ def prepare_send_tool(mail, submission):
 
         original = {**source, "mailbox": mailbox}
         message = mail.run(read)
-        prepared = _mail_send.reply(submission.sender, original, _mail.headers(message), original_subject=str(message.get("Subject", "")))
+        body_text = None
+        if quote:
+            def read_body(client):
+                select(client, mailbox, source["uidvalidity"])
+                fetched = client.fetch([source["uid"]], ["RFC822.SIZE", "BODYSTRUCTURE"]).get(source["uid"], {})
+                if b"BODYSTRUCTURE" not in fetched and b"RFC822.SIZE" not in fetched:
+                    raise ConnectorError("The original is no longer available.", "reply_source_changed")
+                size = fetched.get(b"RFC822.SIZE")
+                if isinstance(size, int) and size > max_message_bytes:
+                    raise ConnectorError(f"The message is larger than the limit of {max_message_bytes} bytes.")
+                spec = _pick_text_part(fetched.get(b"BODYSTRUCTURE"))
+                if spec is None:
+                    if isinstance(fetched.get(b"BODYSTRUCTURE"), (list, tuple)):
+                        return ""
+                    raise ConnectorError("The original message text could not be read.")
+                subtype, section, charset, encoding = spec
+                payload = client.fetch([source["uid"]], [f"BODY.PEEK[{section}]"]).get(source["uid"], {})
+                raw_part = next((v for k, v in payload.items()
+                                 if k.startswith(b"BODY[") and isinstance(v, bytes)), None)
+                if raw_part is None:
+                    raise ConnectorError("The original message text could not be read.")
+                return _decode_text_part(raw_part, subtype, charset, encoding)
+
+            try:
+                body_text = mail.run(read_body)
+            except ConnectorError as exc:
+                if exc.code == "reply_source_changed":
+                    raise
+                raise ConnectorError("The original message text could not be read. Nothing was sent.", "mail_prepare_failed") from None
+            except Exception:
+                raise ConnectorError("The original message text could not be read. Nothing was sent.", "mail_prepare_failed") from None
+        prepared = _mail_send.reply(submission.sender, original, _mail.headers(message), original_subject=str(message.get("Subject", "")),
+                                    reply_all=args.get("reply_all", True) is not False, quote=quote, body_text=body_text,
+                                    own_addresses=[submission.sender, submission.mailbox_login, *args.get("own_addresses", [])],
+                                    caller_cc=args.get("cc", []), caller_bcc=args.get("bcc", []),
+                                    auto_recipients=args.get("auto_recipients", True) is not False,
+                                    quote_from=str(message.get("From", "")), quote_date=str(message.get("Date", "")))
         prepared["from"] = submission.sender_for(prepared)
         return prepared
 
     return Tool(_mail_send.PREPARE, "For the gateway only: prepare sender and original reply headers. Not offered to Agents.",
-                prepare_send, {"reply_source": _mail_send.source_schema("imap")})
+                prepare_send, _mail_send.prepare_schema("imap"))
 
 
 def main() -> None:
@@ -304,14 +398,16 @@ def main() -> None:
     events = from_environment(lambda: ImapSource(Mailbox(host=host, port=port, username=username, password=password)))
     if events:
         events.start()
+    max_message_bytes = int(setting("IMAP_MAX_MESSAGE_BYTES", "40000000"))
+    max_attachment_bytes = int(setting("IMAP_MAX_ATTACHMENT_BYTES", "5000000"))
     serve(
         "imap-mail",
         build_tools(
             mail,
-            max_message_bytes=int(setting("IMAP_MAX_MESSAGE_BYTES", "40000000")),
-            max_attachment_bytes=int(setting("IMAP_MAX_ATTACHMENT_BYTES", "5000000")),
+            max_message_bytes=max_message_bytes,
+            max_attachment_bytes=max_attachment_bytes,
             submission=submission,
-        ) + [preview_tool(mail), prepare_send_tool(mail, submission)],  # served, but outside build_tools: never part of the Agent catalog
+        ) + [preview_tool(mail), prepare_send_tool(mail, submission, max_message_bytes)],  # served, but outside build_tools: never part of the Agent catalog
         mail_kind="imap",
     )
 

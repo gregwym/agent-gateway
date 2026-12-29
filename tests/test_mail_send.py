@@ -132,7 +132,7 @@ async def test_shared_new_reply_preview_binding_and_receipt(tmp_path, monkeypatc
             "name": "mail_get_message" if provider == "smtp" else "fixture_gmail_get_message", "arguments": read_args,
         })).json()["result"]
         assert json.loads(read["content"][0]["text"])["message_id"] == env.source["message_id"]
-        pending = await env.call({"reply_source": env.source, "text": "Reply body"})
+        pending = await env.call({"reply_source": env.source, "text": "Reply body", "reply_all": False, "quote": False})
         request_id = request_id_in(pending["content"][0]["text"])
         draft = (await env.page.view(request_id))[1]["preview"]["mail_send"]
         assert draft["to"] == ["relay-route@privaterelay.appleid.com"]
@@ -184,7 +184,7 @@ async def test_reply_cannot_bypass_existing_read_or_recipient_limits(tmp_path, m
 @pytest.mark.parametrize("provider", ["smtp", "gmail"])
 async def test_explicit_direct_send_still_prepares_reply_from_original(tmp_path, monkeypatch, provider):
     async with local_mail(tmp_path, monkeypatch, provider=provider, direct_send=True) as env:
-        result = await env.call({"reply_source": env.source, "text": "Explicit direct grant"})
+        result = await env.call({"reply_source": env.source, "text": "Explicit direct grant", "reply_all": False, "quote": False})
         assert not result.get("isError")
         wire = env.messages[-1][1] if provider == "smtp" else env.google.sent[-1]
         parsed = BytesParser(policy=policy.default).parsebytes(wire)
@@ -234,7 +234,7 @@ async def test_hme_reply_uses_mailbox_login_without_changing_ordinary_sender(tmp
         for arguments, sender in [
             ({"to": [recipient], "subject": "New mail", "text": "Ordinary configured sender"}, "alias@example.test"),
             ({"reply_source": {**env.source, **({"hide_my_email": True} if hide_my_email else {})},
-              "text": "Original message reply"}, expected_from),
+              "text": "Original message reply", "reply_all": False, "quote": False}, expected_from),
         ]:
             pending = await env.call(arguments)
             request_id = request_id_in(pending["content"][0]["text"])
